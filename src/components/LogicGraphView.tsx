@@ -36,6 +36,7 @@ interface LogicGraphViewProps {
   onSelectFile: (fileId: string | null) => void;
   initialTarget?: { filePath: string; functionName?: string; token: number } | null;
   hoverDelayMs?: number;
+  showModuleEdgeLabels?: boolean;
   hideBottomHint?: boolean;
   onLocateInStarMap: (fileId: string) => void;
   onQuickEditFile: (filePath: string, line: number, label?: string) => void;
@@ -57,6 +58,7 @@ export function LogicGraphView({
   onSelectFile,
   initialTarget,
   hoverDelayMs = 500,
+  showModuleEdgeLabels = true,
   hideBottomHint,
   onLocateInStarMap,
   onQuickEditFile,
@@ -256,11 +258,13 @@ export function LogicGraphView({
     layout,
     selectedNodeId: selectedNodeId || selectedFileId,
     hoverDelayMs,
+    showModuleEdgeLabels,
   });
   renderPropsRef.current = {
     layout,
     selectedNodeId: selectedNodeId || (level === 'project' ? selectedFileId : null),
     hoverDelayMs,
+    showModuleEdgeLabels,
   };
 
   // Synchronous anchor-pinned zero-flash shift BEFORE paint when expanding/collapsing
@@ -473,6 +477,7 @@ export function LogicGraphView({
         focusStrength: anim.strength,
         selectedId: rp.selectedNodeId,
         hoveredZoneId: hoveredZoneIdRef.current,
+        showModuleEdgeLabels: rp.showModuleEdgeLabels,
         zoneBloomProgress: bloomMap,
       });
 

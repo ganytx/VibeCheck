@@ -41,6 +41,7 @@ export interface RenderFrameState {
   viewLevel: StarViewLevel;
   colorMode: StarColorMode;
   showLabels: boolean;
+  showModuleEdgeLabels?: boolean;
   showHulls: boolean;
   hideHubEdges: boolean;
   searchQuery: string;
@@ -1059,6 +1060,7 @@ export function renderStarMapFrame(state: RenderFrameState): ExpandedCircleHitbo
     viewLevel,
     colorMode,
     showHulls,
+    showModuleEdgeLabels = true,
     hideHubEdges,
     searchQuery,
     selectedClusterId,
@@ -1165,6 +1167,7 @@ export function renderStarMapFrame(state: RenderFrameState): ExpandedCircleHitbo
   }
 
   const bundledLinkIds = new Set<string>();
+  const hoverFileEdgeLabels: Array<{ text: string; x: number; y: number; color: string }> = [];
   const scale = Math.sqrt(cam.k);
 
   for (const bucket of bundleBuckets.values()) {
@@ -1221,25 +1224,33 @@ export function renderStarMapFrame(state: RenderFrameState): ExpandedCircleHitbo
     const angle = Math.atan2(endY - startY, endX - startX);
     drawArrowHead(ctx, endX, endY, angle, 7.5 / scale, bundleColor, bundleAlpha);
 
-    // Always show concise bundled summary label on module↔boundary edges when visible
+    // Bundled summary label on module↔boundary edges (persistent or hover-only based on setting)
     const firstLabel = bucket.links.find((l) => l.label)?.label || '关联';
     const labelText = `${firstLabel.slice(0, 10)} ×${bucket.links.length}`;
-    if (!anyDimming || involvesExtFocus || bundleFade > 0.2) {
-      drawEdgeLabel(
-        ctx,
-        labelText,
-        (startX + endX) / 2,
-        (startY + endY) / 2,
-        cam.k,
-        '#cbd5e1',
-        (involvesExtFocus ? lerp(0.72, 0.96, focusT) : anyDimming ? lerp(0.72, 0.15, focusT) : 0.72) * bundleFade
-      );
+    if (showModuleEdgeLabels) {
+      if (!anyDimming || involvesExtFocus || bundleFade > 0.2) {
+        drawEdgeLabel(
+          ctx,
+          labelText,
+          (startX + endX) / 2,
+          (startY + endY) / 2,
+          cam.k,
+          '#cbd5e1',
+          (involvesExtFocus ? lerp(0.72, 0.96, focusT) : anyDimming ? lerp(0.72, 0.15, focusT) : 0.72) * bundleFade
+        );
+      }
+    } else if (involvesExtFocus && focusT > 0.04) {
+      hoverFileEdgeLabels.push({
+        text: labelText,
+        x: (startX + endX) / 2,
+        y: (startY + endY) / 2,
+        color: bundleColor,
+      });
     }
     ctx.restore();
   }
 
   // 3. Draw individual edges (clean straight lines with slight parallel offset for bi-directional pairs)
-  const hoverFileEdgeLabels: Array<{ text: string; x: number; y: number; color: string }> = [];
   const directedPairSet = new Set<string>();
   for (const l of links) {
     const s = l.source as SimNode;
@@ -1319,12 +1330,21 @@ export function renderStarMapFrame(state: RenderFrameState): ExpandedCircleHitbo
     }
 
     // EXACT EDGE LABEL RULE:
-    // 1. Module ↔ Module edges: persistently show relationship text (dimmed when unrelated focus)
-    // 2. File ↔ File edges: ONLY show relationship text on 0.3s hover / selection (queued above nodes)
+    // 1. Module ↔ Module edges: show persistently when showModuleEdgeLabels is enabled, else hover/focus only
+    // 2. File ↔ File edges: ONLY show relationship text on hover / selection (queued above nodes)
     if (l.label) {
-      if (l.isModuleToModule && (highlighted || !anyDimming)) {
-        drawEdgeLabel(ctx, l.label, midX, midY, cam.k, '#cbd5e1', highlighted ? 0.94 : 0.62);
-      } else if (!l.isModuleToModule && highlighted && !isFlowEdge) {
+      if (l.isModuleToModule) {
+        if (showModuleEdgeLabels && (highlighted || !anyDimming)) {
+          drawEdgeLabel(ctx, l.label, midX, midY, cam.k, '#cbd5e1', highlighted ? 0.94 : 0.62);
+        } else if (!showModuleEdgeLabels && highlighted && !isFlowEdge) {
+          hoverFileEdgeLabels.push({
+            text: l.label,
+            x: midX,
+            y: midY,
+            color: style.strokeColor,
+          });
+        }
+      } else if (highlighted && !isFlowEdge) {
         hoverFileEdgeLabels.push({
           text: l.label,
           x: midX,

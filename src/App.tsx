@@ -689,6 +689,7 @@ export default function App() {
                     loadingFileDetail={loadingFileDetail}
                     colorMode={colorMode}
                     showLabels={displaySettings.showLabels}
+                    showModuleEdgeLabels={displaySettings.showModuleEdgeLabels}
                     showHulls={displaySettings.showHulls}
                     diffOnly={diffOnly}
                     hideHubEdges={displaySettings.hideHubEdges}
@@ -789,6 +790,7 @@ export default function App() {
                   selectedFileId={selectedFile?.id || null}
                   initialTarget={logicTarget}
                   hoverDelayMs={displaySettings.hoverDelayMs}
+                  showModuleEdgeLabels={displaySettings.showModuleEdgeLabels}
                   hideBottomHint={hasSelectionDock}
                   onSelectFile={(fid) => {
                     if (!fid) {
@@ -1074,6 +1076,7 @@ export default function App() {
         dataDir={dataDir}
         displaySettings={displaySettings}
         onChangeDisplaySettings={handleChangeDisplaySettings}
+        onResetLayout={() => starMapRef.current?.resetLayout()}
         onClose={() => setSettingsOpen(false)}
         onSaved={(next) => {
           setLlmConfig(next);

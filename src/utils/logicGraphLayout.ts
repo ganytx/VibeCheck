@@ -604,9 +604,13 @@ function layoutExpandedDomainContent(
 function runOuterDagre(
   direction: LogicDirection,
   outerItems: Array<{ id: string; w: number; h: number }>,
-  outerPairs: Array<[string, string]>
+  outerPairs: Array<[string, string]>,
+  edgeCount: number = outerPairs.length
 ): dagre.graphlib.Graph {
-  const g = buildDagreGraph(direction, 26, 60);
+  const edgeExcess = Math.max(0, edgeCount - 6);
+  const nodesep = Math.round(26 + Math.min(44, edgeExcess * 3.2));
+  const ranksep = Math.round(60 + Math.min(84, edgeExcess * 5.8));
+  const g = buildDagreGraph(direction, nodesep, ranksep);
   for (const item of outerItems) {
     g.setNode(item.id, { width: item.w, height: item.h });
   }
@@ -910,8 +914,8 @@ export function buildProjectLogicLayout(
       const count = d.fileIds.filter((fid) => activeFileSet.has(fid)).length;
       return count <= 1 ? { id: d.id, w: 180, h: 56 } : { id: d.id, w: 192, h: 78 };
     });
-    const gLR = runOuterDagre('LR', skelItems, outerPairs);
-    const gTB = runOuterDagre('TB', skelItems, outerPairs);
+    const gLR = runOuterDagre('LR', skelItems, outerPairs, domainEdgesToRender.length);
+    const gTB = runOuterDagre('TB', skelItems, outerPairs, domainEdgesToRender.length);
     const score = (g: dagre.graphlib.Graph) => {
       const info = g.graph();
       const gw = Math.max(100, info.width || 100);
@@ -919,9 +923,9 @@ export function buildProjectLogicLayout(
       return Math.min(1200 / gw, 720 / gh);
     };
     const chosenDir: LogicDirection = score(gTB) >= score(gLR) ? 'TB' : 'LR';
-    outerG = runOuterDagre(chosenDir, outerItems, outerPairs);
+    outerG = runOuterDagre(chosenDir, outerItems, outerPairs, domainEdgesToRender.length);
   } else {
-    outerG = runOuterDagre(projectDirection, outerItems, outerPairs);
+    outerG = runOuterDagre(projectDirection, outerItems, outerPairs, domainEdgesToRender.length);
   }
 
   // Position top-level collapsed cards & 1-file nodes

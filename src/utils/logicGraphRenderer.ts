@@ -240,6 +240,7 @@ export interface RenderLogicState {
   focusStrength: number;
   selectedId: string | null;
   hoveredZoneId: string | null;
+  showModuleEdgeLabels?: boolean;
   zoneBloomProgress?: Map<string, number>;
 }
 
@@ -255,6 +256,7 @@ export function renderLogicGraphFrame(state: RenderLogicState): LgZone[] {
     focusStrength,
     selectedId,
     hoveredZoneId,
+    showModuleEdgeLabels = true,
     zoneBloomProgress,
   } = state;
   const nodeById = new Map(layout.nodes.map((n) => [n.id, n]));
@@ -355,8 +357,9 @@ export function renderLogicGraphFrame(state: RenderLogicState): LgZone[] {
       ctx.fill();
     }
 
-    // Queue pills: focused/semantic edges always high priority; idle module pills hidden when zoomed far out
-    if (e.label && (isFocusEdge || isStrong || (e.kind === 'module' && cam.k >= 0.48))) {
+    // Queue pills: focused/semantic edges always high priority; idle module pills optional & hidden when zoomed far out
+    const showIdleModulePill = showModuleEdgeLabels && e.kind === 'module' && cam.k >= 0.48;
+    if (e.label && (isFocusEdge || isStrong || showIdleModulePill)) {
       const mid = samplePolyline(pts, 0.5);
       edgePills.push({
         text: e.label.slice(0, 14),

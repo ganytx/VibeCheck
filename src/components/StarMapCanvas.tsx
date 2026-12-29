@@ -44,6 +44,7 @@ export interface StarMapHandle {
   fitNodes: (nodeIds: string[]) => void;
   focusNode: (nodeId: string) => void;
   zoomBy: (factor: number) => void;
+  resetLayout: () => void;
 }
 
 interface StarMapCanvasProps {
@@ -55,6 +56,7 @@ interface StarMapCanvasProps {
   loadingFileDetail?: boolean;
   colorMode: StarColorMode;
   showLabels: boolean;
+  showModuleEdgeLabels: boolean;
   showHulls: boolean;
   diffOnly: boolean;
   hideHubEdges: boolean;
@@ -80,12 +82,93 @@ interface StarMapCanvasProps {
   onOpenInLogicGraph?: (filePath: string, symbolName?: string) => void;
 }
 
+interface ModuleSpacingMetrics {
+  moduleEdgeCount: number;
+  edgeExcess: number;
+  moduleDegree: Map<string, number>;
+  densityDistBoost: number;
+  domainCharge: number;
+  subCircleCharge: number;
+  domainCollidePad: number;
+  outerSepExtra: number;
+  bubbleDistanceMax: number;
+  ringBoost: number;
+}
+
+function computeModuleSpacingMetrics(links: SimLink[]): ModuleSpacingMetrics {
+  const moduleLinks = links.filter(
+    (l) => l.kind === 'domain' || l.isModuleToModule || Boolean(l.crossBoundaryFromGroup)
+  );
+  const moduleEdgeCount = moduleLinks.length;
+  const totalModuleWeight = moduleLinks.reduce((s, l) => s + Math.max(1, l.weight || 1), 0);
+  const edgeExcess = Math.max(0, moduleEdgeCount - 6);
+  const weightExcess = Math.max(0, totalModuleWeight - 12);
+  const moduleDegree = new Map<string, number>();
+
+  for (const l of moduleLinks) {
+    const sid = typeof l.source === 'string' ? l.source : l.source.id;
+    const tid = typeof l.target === 'string' ? l.target : l.target.id;
+    moduleDegree.set(sid, (moduleDegree.get(sid) || 0) + 1);
+    moduleDegree.set(tid, (moduleDegree.get(tid) || 0) + 1);
+  }
+
+  return {
+    moduleEdgeCount,
+    edgeExcess,
+    moduleDegree,
+    densityDistBoost: Math.min(200, edgeExcess * 14 + weightExcess * 3),
+    domainCharge: -900 - Math.min(1100, edgeExcess * 90 + weightExcess * 18),
+    subCircleCharge: -460 - Math.min(340, edgeExcess * 24),
+    domainCollidePad: 26 + Math.min(48, edgeExcess * 4),
+    outerSepExtra: Math.min(84, edgeExcess * 6),
+    bubbleDistanceMax: Math.max(920, 920 + edgeExcess * 45),
+    ringBoost: Math.min(220, edgeExcess * 16),
+  };
+}
+
+function computeLinkDistance(
+  l: SimLink,
+  linkDistance: number,
+  spacing: ModuleSpacingMetrics
+): number {
+  const s = l.source as SimNode;
+  const t = l.target as SimNode;
+  if (s.kind === 'domain' || t.kind === 'domain' || s.kind === 'symgroup' || t.kind === 'symgroup') {
+    const pairDeg = (spacing.moduleDegree.get(s.id) || 0) + (spacing.moduleDegree.get(t.id) || 0);
+    const pairBoost = Math.min(90, Math.max(0, pairDeg - 4) * 14);
+    const weightBoost = Math.min(60, Math.max(0, (l.weight || 1) - 1) * 14);
+    const userScale = Math.max(0.75, Math.min(1.5, linkDistance / 105));
+    return (195 + spacing.densityDistBoost + pairBoost + weightBoost) * userScale;
+  }
+  if (s.expandedSubGroupId && s.expandedSubGroupId === t.expandedSubGroupId) {
+    return Math.min(68, linkDistance * 0.65);
+  }
+  if (s.expandedGroupId && s.expandedGroupId === t.expandedGroupId) {
+    return Math.min(76, linkDistance * 0.72);
+  }
+  if ((s.expandedGroupId || t.expandedGroupId) && s.expandedGroupId !== t.expandedGroupId) {
+    return linkDistance * 1.55 + Math.min(150, spacing.edgeExcess * 11);
+  }
+  return s.clusterId === t.clusterId ? linkDistance * 0.88 : linkDistance * 1.55;
+}
+
+function computeChargeStrength(
+  d: SimNode,
+  chargeStrength: number,
+  spacing: ModuleSpacingMetrics
+): number {
+  if (d.kind === 'domain' || d.kind === 'symgroup') {
+    return d.isSubCircle ? spacing.subCircleCharge : spacing.domainCharge;
+  }
+  return d.expandedGroupId ? Math.max(-175, chargeStrength * 0.36) : chargeStrength;
+}
+
 /**
  * Custom d3-force keeping expanded module elements softly gathered in concentric
  * radial rings inside their dashed enclosing circles (both inner sub-circles AND
  * outer domains) while pushing outside elements cleanly beyond the circle rim!
  */
-function createGroupEnclosingForce(nodes: SimNode[]) {
+function createGroupEnclosingForce(nodes: SimNode[], outerSepExtra = 0) {
   return (alpha: number) => {
     const circles = computeExpandedCircleMetrics(nodes);
     if (circles.length === 0) return;
@@ -215,7 +298,7 @@ function createGroupEnclosingForce(nodes: SimNode[]) {
         const dx = ox - c.cx;
         const dy = oy - c.cy;
         const dist = Math.hypot(dx, dy) || 0.01;
-        const minDist = c.radius + other.radius + 32;
+        const minDist = c.radius + other.radius + 32 + Math.round(outerSepExtra * 0.65);
         if (dist < minDist) {
           const overlap = minDist - dist;
           const nx = dx / dist;
@@ -242,7 +325,7 @@ function createGroupEnclosingForce(nodes: SimNode[]) {
         const dx = b.cx - a.cx;
         const dy = b.cy - a.cy;
         const dist = Math.hypot(dx, dy) || 0.01;
-        const minDist = a.radius + b.radius + 44;
+        const minDist = a.radius + b.radius + 44 + outerSepExtra;
         if (dist < minDist) {
           const push = (minDist - dist) * 0.22 * alpha;
           const nx = dx / dist;
@@ -274,6 +357,7 @@ export const StarMapCanvas = forwardRef<StarMapHandle, StarMapCanvasProps>(funct
     loadingFileDetail,
     colorMode,
     showLabels,
+    showModuleEdgeLabels,
     showHulls,
     diffOnly,
     hideHubEdges,
@@ -306,6 +390,9 @@ export const StarMapCanvas = forwardRef<StarMapHandle, StarMapCanvasProps>(funct
   const linksRef = useRef<SimLink[]>([]);
   const camRef = useRef({ x: 0, y: 0, k: 1 });
   const posCacheRef = useRef<Map<string, { x: number; y: number }>>(new Map());
+  const pinnedPosRef = useRef<Map<string, { x: number; y: number }>>(new Map());
+  const clusterAnchorRef = useRef<Map<string, { x: number; y: number }>>(new Map());
+  const spacingRef = useRef<ModuleSpacingMetrics>(computeModuleSpacingMetrics([]));
   const lastViewKeyRef = useRef<string>('');
   const hasFittedOnceRef = useRef(false);
   const circleBloomMapRef = useRef<Map<string, number>>(new Map());
@@ -322,6 +409,8 @@ export const StarMapCanvas = forwardRef<StarMapHandle, StarMapCanvasProps>(funct
   const [contextMenu, setContextMenu] = useState<{ sx: number; sy: number; target: ContextMenuTarget } | null>(null);
 
   const dragNodeRef = useRef<SimNode | null>(null);
+  const dragOffsetRef = useRef({ x: 0, y: 0 });
+  const dragStartedSimRef = useRef(false);
   const isPanningRef = useRef(false);
   const pointerDownPosRef = useRef({ x: 0, y: 0 });
   const lastPointerRef = useRef({ x: 0, y: 0 });
@@ -436,12 +525,40 @@ export const StarMapCanvas = forwardRef<StarMapHandle, StarMapCanvasProps>(funct
       const scale = nextK / cam.k;
       camRef.current = { x: cx - (cx - cam.x) * scale, y: cy - (cy - cam.y) * scale, k: nextK };
     },
+    resetLayout: () => {
+      pinnedPosRef.current.clear();
+      const nodes = nodesRef.current;
+      for (const n of nodes) {
+        n.fx = null;
+        n.fy = null;
+        n.vx = 0;
+        n.vy = 0;
+      }
+      const uniqueClusters = Array.from(new Set(nodes.map((n) => n.clusterId)));
+      const ringR =
+        Math.max(185, uniqueClusters.length * 46) + spacingRef.current.ringBoost;
+      const nextAnchor = new Map<string, { x: number; y: number }>();
+      uniqueClusters.forEach((cid, i) => {
+        const angle = (2 * Math.PI * i) / Math.max(1, uniqueClusters.length) - Math.PI / 2;
+        nextAnchor.set(cid, {
+          x: uniqueClusters.length === 1 ? 0 : Math.cos(angle) * ringR,
+          y: uniqueClusters.length === 1 ? 0 : Math.sin(angle) * ringR,
+        });
+      });
+      clusterAnchorRef.current = nextAnchor;
+      simRef.current?.alpha(0.55).restart();
+    },
   }));
 
   // Physics simulation with smooth spatial preservation across inline circle expand/collapse
   useEffect(() => {
     const viewKey = `${graph.repoPath}::${viewLevel === 'drilldown' ? drillFile?.id || '' : 'map'}`;
     const isNewView = viewKey !== lastViewKeyRef.current;
+
+    if (isNewView) {
+      pinnedPosRef.current.clear();
+      clusterAnchorRef.current.clear();
+    }
 
     // Snapshot previous node & expanded-group centers before rebuilding
     const prevCache = isNewView ? new Map<string, { x: number; y: number }>() : posCacheRef.current;
@@ -453,15 +570,22 @@ export const StarMapCanvas = forwardRef<StarMapHandle, StarMapCanvasProps>(funct
       }
       for (const c of computeExpandedCircleMetrics(nodesRef.current)) {
         prevCache.set(c.groupId, { x: c.cx, y: c.cy });
+        if (pinnedPosRef.current.has(c.groupId)) {
+          pinnedPosRef.current.set(c.groupId, { x: c.cx, y: c.cy });
+        }
       }
     }
     posCacheRef.current = prevCache;
     lastViewKeyRef.current = viewKey;
 
+    const links: SimLink[] = initialLinks.map((l) => ({ ...l }));
+    const spacing = computeModuleSpacingMetrics(links);
+    spacingRef.current = spacing;
+
     const uniqueClusters = Array.from(new Set(initialNodes.map((n) => n.clusterId)));
     const clusterAnchor = new Map<string, { x: number; y: number }>();
     const hasBubbles = initialNodes.some((n) => n.kind === 'domain' || n.kind === 'symgroup');
-    const ringR = Math.max(185, uniqueClusters.length * 42);
+    const ringR = Math.max(185, uniqueClusters.length * 46) + spacing.ringBoost;
 
     uniqueClusters.forEach((cid, i) => {
       const remembered = prevCache.get(cid);
@@ -475,9 +599,14 @@ export const StarMapCanvas = forwardRef<StarMapHandle, StarMapCanvasProps>(funct
         });
       }
     });
+    clusterAnchorRef.current = clusterAnchor;
 
     const groupSpawnCounter = new Map<string, number>();
     const nodes: SimNode[] = initialNodes.map((n, idx) => {
+      const pinned = !isNewView ? pinnedPosRef.current.get(n.id) : undefined;
+      if (pinned) {
+        return { ...n, x: pinned.x, y: pinned.y, fx: pinned.x, fy: pinned.y };
+      }
       const exactPrev = prevCache.get(n.id);
       if (exactPrev) {
         return { ...n, x: exactPrev.x, y: exactPrev.y };
@@ -504,7 +633,6 @@ export const StarMapCanvas = forwardRef<StarMapHandle, StarMapCanvasProps>(funct
       };
     });
 
-    const links: SimLink[] = initialLinks.map((l) => ({ ...l }));
     nodesRef.current = nodes;
     linksRef.current = links;
 
@@ -514,23 +642,7 @@ export const StarMapCanvas = forwardRef<StarMapHandle, StarMapCanvasProps>(funct
         'link',
         forceLink<SimNode, SimLink>(links)
           .id((d) => d.id)
-          .distance((l) => {
-            const s = l.source as SimNode;
-            const t = l.target as SimNode;
-            if (s.kind === 'domain' || t.kind === 'domain' || s.kind === 'symgroup' || t.kind === 'symgroup') {
-              return 195;
-            }
-            if (s.expandedSubGroupId && s.expandedSubGroupId === t.expandedSubGroupId) {
-              return Math.min(68, linkDistance * 0.65);
-            }
-            if (s.expandedGroupId && s.expandedGroupId === t.expandedGroupId) {
-              return Math.min(76, linkDistance * 0.72);
-            }
-            if ((s.expandedGroupId || t.expandedGroupId) && s.expandedGroupId !== t.expandedGroupId) {
-              return linkDistance * 1.55;
-            }
-            return s.clusterId === t.clusterId ? linkDistance * 0.88 : linkDistance * 1.55;
-          })
+          .distance((l) => computeLinkDistance(l, linkDistance, spacing))
           .strength((l) => {
             const s = l.source as SimNode;
             const t = l.target as SimNode;
@@ -545,37 +657,34 @@ export const StarMapCanvas = forwardRef<StarMapHandle, StarMapCanvasProps>(funct
       .force(
         'charge',
         forceManyBody<SimNode>()
-          .strength((d) =>
-            d.kind === 'domain' || d.kind === 'symgroup'
-              ? d.isSubCircle
-                ? -460
-                : -900
-              : d.expandedGroupId
-                ? Math.max(-175, chargeStrength * 0.36)
-                : chargeStrength
-          )
-          .distanceMax(hasBubbles ? 920 : 680)
+          .strength((d) => computeChargeStrength(d, chargeStrength, spacing))
+          .distanceMax(hasBubbles ? spacing.bubbleDistanceMax : 680)
       )
       .force(
         'x',
-        forceX<SimNode>((d) => clusterAnchor.get(d.clusterId)?.x ?? 0).strength((d) =>
-          d.expandedGroupId ? 0.03 : 0.075
+        forceX<SimNode>((d) => clusterAnchorRef.current.get(d.clusterId)?.x ?? 0).strength((d) =>
+          d.expandedGroupId ? 0.03 : 0.06
         )
       )
       .force(
         'y',
-        forceY<SimNode>((d) => clusterAnchor.get(d.clusterId)?.y ?? 0).strength((d) =>
-          d.expandedGroupId ? 0.03 : 0.075
+        forceY<SimNode>((d) => clusterAnchorRef.current.get(d.clusterId)?.y ?? 0).strength((d) =>
+          d.expandedGroupId ? 0.03 : 0.06
         )
       )
       .force(
         'collide',
         forceCollide<SimNode>((d) =>
-          d.radius + (d.kind === 'domain' || d.kind === 'symgroup' ? (d.isSubCircle ? 18 : 26) : 20)
+          d.radius +
+          (d.kind === 'domain' || d.kind === 'symgroup'
+            ? d.isSubCircle
+              ? 18
+              : spacing.domainCollidePad
+            : 20)
         ).iterations(3)
       )
-      .force('groupEnclosing', createGroupEnclosingForce(nodes))
-      .velocityDecay(isNewView ? 0.4 : 0.48)
+      .force('groupEnclosing', createGroupEnclosingForce(nodes, spacing.outerSepExtra))
+      .velocityDecay(isNewView ? 0.42 : 0.5)
       .alphaDecay(isNewView ? 0.045 : 0.035);
 
     sim.stop();
@@ -601,37 +710,14 @@ export const StarMapCanvas = forwardRef<StarMapHandle, StarMapCanvasProps>(funct
   useEffect(() => {
     const sim = simRef.current;
     if (!sim) return;
+    const spacing = spacingRef.current;
     const charge = sim.force('charge') as ReturnType<typeof forceManyBody<SimNode>> | undefined;
     if (charge) {
-      charge.strength((d) =>
-        d.kind === 'domain' || d.kind === 'symgroup'
-          ? d.isSubCircle
-            ? -460
-            : -900
-          : d.expandedGroupId
-            ? Math.max(-175, chargeStrength * 0.36)
-            : chargeStrength
-      );
+      charge.strength((d) => computeChargeStrength(d, chargeStrength, spacing));
     }
     const link = sim.force('link') as ReturnType<typeof forceLink<SimNode, SimLink>> | undefined;
     if (link) {
-      link.distance((l) => {
-        const s = l.source as SimNode;
-        const t = l.target as SimNode;
-        if (s.kind === 'domain' || t.kind === 'domain' || s.kind === 'symgroup' || t.kind === 'symgroup') {
-          return 195;
-        }
-        if (s.expandedSubGroupId && s.expandedSubGroupId === t.expandedSubGroupId) {
-          return Math.min(68, linkDistance * 0.65);
-        }
-        if (s.expandedGroupId && s.expandedGroupId === t.expandedGroupId) {
-          return Math.min(76, linkDistance * 0.72);
-        }
-        if ((s.expandedGroupId || t.expandedGroupId) && s.expandedGroupId !== t.expandedGroupId) {
-          return linkDistance * 1.55;
-        }
-        return s.clusterId === t.clusterId ? linkDistance * 0.88 : linkDistance * 1.55;
-      });
+      link.distance((l) => computeLinkDistance(l, linkDistance, spacing));
     }
     sim.alpha(0.28).restart();
   }, [chargeStrength, linkDistance]);
@@ -657,6 +743,7 @@ export const StarMapCanvas = forwardRef<StarMapHandle, StarMapCanvasProps>(funct
     viewLevel,
     colorMode,
     showLabels,
+    showModuleEdgeLabels,
     showHulls,
     hideHubEdges,
     searchQuery,
@@ -672,6 +759,7 @@ export const StarMapCanvas = forwardRef<StarMapHandle, StarMapCanvasProps>(funct
     viewLevel,
     colorMode,
     showLabels,
+    showModuleEdgeLabels,
     showHulls,
     hideHubEdges,
     searchQuery,
@@ -765,6 +853,7 @@ export const StarMapCanvas = forwardRef<StarMapHandle, StarMapCanvasProps>(funct
         viewLevel: rp.viewLevel,
         colorMode: rp.colorMode,
         showLabels: rp.showLabels,
+        showModuleEdgeLabels: rp.showModuleEdgeLabels,
         showHulls: rp.showHulls,
         hideHubEdges: rp.hideHubEdges,
         searchQuery: rp.searchQuery,
@@ -841,9 +930,14 @@ export const StarMapCanvas = forwardRef<StarMapHandle, StarMapCanvasProps>(funct
     const hit = hitTestNode(wx, wy);
     if (hit) {
       dragNodeRef.current = hit;
-      hit.fx = hit.x;
-      hit.fy = hit.y;
-      simRef.current?.alphaTarget(0.22).restart();
+      const hx = hit.x ?? wx;
+      const hy = hit.y ?? wy;
+      dragOffsetRef.current = { x: hx - wx, y: hy - wy };
+      dragStartedSimRef.current = false;
+      hit.fx = hx;
+      hit.fy = hy;
+      hit.vx = 0;
+      hit.vy = 0;
     } else {
       isPanningRef.current = true;
     }
@@ -861,8 +955,29 @@ export const StarMapCanvas = forwardRef<StarMapHandle, StarMapCanvasProps>(funct
     }
 
     if (dragNodeRef.current) {
-      dragNodeRef.current.fx = wx;
-      dragNodeRef.current.fy = wy;
+      if (didMoveRef.current) {
+        if (!dragStartedSimRef.current) {
+          dragStartedSimRef.current = true;
+          simRef.current?.alphaTarget(0.08).restart();
+        }
+        const dragged = dragNodeRef.current;
+        const nx = wx + dragOffsetRef.current.x;
+        const ny = wy + dragOffsetRef.current.y;
+        dragged.fx = nx;
+        dragged.fy = ny;
+        dragged.x = nx;
+        dragged.y = ny;
+        dragged.vx = 0;
+        dragged.vy = 0;
+        posCacheRef.current.set(dragged.id, { x: nx, y: ny });
+        if (
+          dragged.kind === 'domain' ||
+          dragged.kind === 'symgroup' ||
+          !dragged.expandedGroupId
+        ) {
+          clusterAnchorRef.current.set(dragged.clusterId, { x: nx, y: ny });
+        }
+      }
       return;
     }
     if (isPanningRef.current) {
@@ -905,10 +1020,31 @@ export const StarMapCanvas = forwardRef<StarMapHandle, StarMapCanvasProps>(funct
   const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const { wx, wy } = getWorldPos(e.clientX, e.clientY);
     if (dragNodeRef.current) {
-      dragNodeRef.current.fx = null;
-      dragNodeRef.current.fy = null;
+      const dragged = dragNodeRef.current;
       dragNodeRef.current = null;
-      simRef.current?.alphaTarget(0);
+      if (didMoveRef.current) {
+        const px = dragged.fx ?? dragged.x ?? wx;
+        const py = dragged.fy ?? dragged.y ?? wy;
+        dragged.fx = px;
+        dragged.fy = py;
+        dragged.vx = 0;
+        dragged.vy = 0;
+        pinnedPosRef.current.set(dragged.id, { x: px, y: py });
+        posCacheRef.current.set(dragged.id, { x: px, y: py });
+        if (simRef.current) {
+          simRef.current.alphaTarget(0);
+          if (simRef.current.alpha() > 0.08) simRef.current.alpha(0.08);
+        }
+      } else {
+        if (!pinnedPosRef.current.has(dragged.id)) {
+          dragged.fx = null;
+          dragged.fy = null;
+        }
+        if (dragStartedSimRef.current) {
+          simRef.current?.alphaTarget(0);
+        }
+      }
+      dragStartedSimRef.current = false;
     }
     isPanningRef.current = false;
 
@@ -1038,6 +1174,7 @@ export const StarMapCanvas = forwardRef<StarMapHandle, StarMapCanvasProps>(funct
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
         onContextMenu={handleContextMenu}
         onPointerLeave={() => {
           hoveredIdRef.current = null;

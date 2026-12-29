@@ -5,6 +5,7 @@ import { api } from '../api';
 
 export interface GraphDisplaySettings {
   showLabels: boolean;
+  showModuleEdgeLabels: boolean;
   showHulls: boolean;
   hideHubEdges: boolean;
   chargeStrength: number;
@@ -14,6 +15,7 @@ export interface GraphDisplaySettings {
 
 export const DEFAULT_DISPLAY_SETTINGS: GraphDisplaySettings = {
   showLabels: true,
+  showModuleEdgeLabels: true,
   showHulls: false,
   hideHubEdges: false,
   chargeStrength: -460,
@@ -27,6 +29,7 @@ interface SettingsModalProps {
   dataDir?: string;
   displaySettings: GraphDisplaySettings;
   onChangeDisplaySettings: (next: GraphDisplaySettings) => void;
+  onResetLayout?: () => void;
   onClose: () => void;
   onSaved: (next: LLMConfig) => void;
 }
@@ -45,6 +48,7 @@ export function SettingsModal({
   dataDir,
   displaySettings,
   onChangeDisplaySettings,
+  onResetLayout,
   onClose,
   onSaved,
 }: SettingsModalProps) {
@@ -326,6 +330,21 @@ export function SettingsModal({
             </label>
 
             <label className="flex items-center justify-between rounded-md border border-[#22252e] bg-[#171920] px-3 py-2.5 cursor-pointer">
+              <span className="text-[#e6e8ec]">常显模块间连线文字（关闭后悬停显示）</span>
+              <input
+                type="checkbox"
+                checked={displaySettings.showModuleEdgeLabels}
+                onChange={(e) =>
+                  onChangeDisplaySettings({
+                    ...displaySettings,
+                    showModuleEdgeLabels: e.target.checked,
+                  })
+                }
+                className="h-4 w-4 accent-[#3b82f6]"
+              />
+            </label>
+
+            <label className="flex items-center justify-between rounded-md border border-[#22252e] bg-[#171920] px-3 py-2.5 cursor-pointer">
               <span className="text-[#e6e8ec]">显示目录聚团轮廓（全部文件视图）</span>
               <input
                 type="checkbox"
@@ -439,7 +458,10 @@ export function SettingsModal({
             <div className="mt-2 flex items-center justify-between border-t border-[#22252e] pt-3">
               <button
                 type="button"
-                onClick={() => onChangeDisplaySettings(DEFAULT_DISPLAY_SETTINGS)}
+                onClick={() => {
+                  onChangeDisplaySettings(DEFAULT_DISPLAY_SETTINGS);
+                  onResetLayout?.();
+                }}
                 className="inline-flex items-center gap-1.5 rounded-md border border-[#262a35] bg-[#191c24] px-3 py-1.5 text-xs text-[#cfd4dc] hover:border-[#3b82f6] hover:text-white cursor-pointer"
               >
                 <RotateCcw className="h-3.5 w-3.5" />

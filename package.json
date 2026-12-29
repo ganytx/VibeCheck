@@ -14,6 +14,7 @@
     "build": "vite build && tsc --noEmit",
     "build:server": "node scripts/build-server.mjs",
     "build:all": "npm run build && npm run build:server",
+    "package:win": "npm run build:all && node scripts/package-win.mjs",
     "dist:win": "npm run build:all && npx --yes electron-builder --win --publish never",
     "start": "tsx server/index.ts"
   },
