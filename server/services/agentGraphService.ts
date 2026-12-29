@@ -3,6 +3,8 @@ import path from 'node:path';
 import type {
   AgentAskRequest,
   AgentAskResponse,
+  AgentToolTrace,
+  DiffMode,
   FileLogicGraph,
   FileNode,
   InternalCallEdge,
@@ -21,7 +23,8 @@ import {
   runInitialSkeletonBuild,
   runSingleIncrementalBatch,
 } from './agentGraphBatch.js';
-import { callOpenAICompatible, getConfiguredTimeoutMs } from './auditAgent.js';
+import { callOpenAICompatible, getConfiguredTimeoutMs } from './llmCompat.js';
+import { runReadOnlyToolAgent } from './readOnlyAgent.js';
 import { buildSymbolGroups } from './domainService.js';
 import type { RawGitDiffResult } from './gitService.js';
 import {
@@ -625,8 +628,24 @@ export async function askStarMapAgent(params: {
   graph: ProjectGraph;
   context?: AgentAskRequest['context'];
   history?: AgentAskRequest['history'];
+  diffMode?: DiffMode;
+  baseRef?: string;
+  targetRef?: string;
+  rawUnifiedDiff?: string;
+  onStep?: (trace: AgentToolTrace) => void;
 }): Promise<AgentAskResponse> {
-  const { repoPath, question, graph, context, history = [] } = params;
+  const {
+    repoPath,
+    question,
+    graph,
+    context,
+    history = [],
+    diffMode = 'working',
+    baseRef,
+    targetRef,
+    rawUnifiedDiff = '',
+    onStep,
+  } = params;
   const activeFiles = graph.files.filter((f) => f.diffStatus !== 'deleted');
   const validFileSet = new Set(activeFiles.map((f) => f.id));
   const validDomainSet = new Set(graph.domains.map((d) => d.id));
@@ -707,11 +726,11 @@ export async function askStarMapAgent(params: {
     };
   }
 
-  // LLM Mode: rich context of current screen + full domain/file/symbol index + optional focused file source
+  // LLM Mode: Real Read-Only Tool-Calling Agent with sandboxed source & diff inspection
   const focusedFileId = context?.drillFileId || context?.selectedFileId || null;
   let focusedFileSource = '';
   if (focusedFileId && validFileSet.has(focusedFileId)) {
-    focusedFileSource = await readTruncatedFile(repoPath, focusedFileId, 4500);
+    focusedFileSource = await readTruncatedFile(repoPath, focusedFileId, 2500);
   }
 
   const domainBriefs = graph.domains.map((d) => ({
@@ -721,34 +740,41 @@ export async function askStarMapAgent(params: {
     files: d.fileIds,
   }));
 
-  // Keep prompt lean & fast: compact 1-line summaries instead of dumping 800 symbols
+  // Compact orientation index (Agent can query full list / source / diff via tools!)
   const fileIndex = activeFiles
-    .slice(0, 60)
+    .slice(0, 45)
     .map(
       (f) =>
         `${f.id} | ${f.role || f.language} | ${f.aiSummary || f.summary}${f.diffStatus !== 'unchanged' ? ` [${f.diffStatus}]` : ''}`
     );
+
+  const changedFilesBrief = graph.files
+    .filter((f) => f.diffStatus !== 'unchanged')
+    .slice(0, 40)
+    .map((f) => `${f.id} (${f.diffStatus}, +${f.linesAdded}/-${f.linesDeleted})`);
 
   const recentHistory = history.slice(-6).map((m) => ({
     role: m.role,
     content: m.content.slice(0, 600),
   }));
 
-  const systemPrompt = `你是 VibeCheck 星图随行只读问答 Agent。用户正在查看一个代码项目的可视化星图，随时可能问你：
-- 某个功能在哪里实现、具体是怎么跑起来的？
-- 当前看到的这个功能圈 / 文件 / 变量到底在干什么？
-- 本轮 Git Diff 改动影响了哪些逻辑？
+  const systemPrompt = `你是 VibeCheck 星图随行「只读 Tool-Calling 源码问答 Agent」。你拥有 5 个沙箱内只读工具，可以自主翻阅真实源码和真实 Git Diff：
+- read_file(path, startLine, endLine)：读取任意文件真实源码
+- search_code(query, pathPrefix?)：全仓检索函数、变量、调用点、路由或报错
+- get_file_diff(path?)：获取指定文件或全仓的真实行级 Git Diff
+- get_neighbors(path)：查文件的上下游依赖、符号清单、史山评分与静态告警
+- list_files(pathPrefix?, keyword?)：列出匹配的文件
 
 ${PLAIN_SPEAK_STYLE}
 
-回答要求：
-1. **通俗易懂、略微详细**：不要只甩干巴巴的一两句话；用容易理解的中文讲清「怎么运作、为什么这样设计、具体经过哪几个文件/函数」，适合分点（1/2/3）展开说明，控制在约 120~320 字左右，既清晰又不啰嗦。
-2. 必须严格基于提供的真实代码索引与源码回答，严禁编造不存在的文件路径或函数名。
-3. 严格返回 JSON 格式，并把你回答中涉及到的真实文件路径放进 referencedFiles、涉及的功能域放进 referencedDomainIds，前端会自动在星图上聚光高亮它们！
+核心原则（**严禁只看 1 行摘要瞎猜！**）：
+1. 只要用户问到具体实现机制、为什么这样写、隐藏 Bug、重构风险、某个功能到底怎么跑、或本轮 Diff 改了什么，**必须先主动调用 read_file / get_file_diff / search_code / get_neighbors 翻看真实代码与真实 Diff**，然后再作答，并尽量注明真实文件名、函数名和行号。
+2. 回答要**通俗易懂、略微详细**：分点（1/2/3）讲清运作链条与关键细节，约 150~380 字左右，不啰嗦也不空泛。
+3. 严禁编造不存在的文件路径或函数名；把回答中涉及的真实文件路径放进 referencedFiles、功能域放进 referencedDomainIds，前端会自动在星图上聚光高亮它们！
 
-JSON 格式：
+严格返回 JSON 格式：
 {
-  "answer": "通俗详细、结构清晰的中文回答（可用换行和 1. 2. 3. 分点）...",
+  "answer": "基于真实源码/Diff 的通俗详细中文回答（可用换行和 1. 2. 3. 分点）...",
   "referencedFiles": [
     { "fileId": "真实相对路径", "reason": "15~45字白话说明这个文件具体负责什么" }
   ],
@@ -759,37 +785,43 @@ JSON 格式：
     question,
     currentView: context || { viewLevel: 'domains' },
     architectureSummary: graph.architectureSummary || '',
+    totalFiles: activeFiles.length,
     domains: domainBriefs,
-    files: fileIndex,
+    filesPreview: fileIndex,
     currentDiff: graph.diff
       ? {
-          added: graph.diff.addedFiles,
-          modified: graph.diff.modifiedFiles,
-          deleted: graph.diff.deletedFiles,
+          changedFiles: changedFilesBrief,
+          totalLinesAdded: graph.diff.totalLinesAdded,
+          totalLinesDeleted: graph.diff.totalLinesDeleted,
           circularChains: graph.health.circularChains,
         }
       : null,
-    focusedFileSource: focusedFileSource
-      ? { fileId: focusedFileId, code: focusedFileSource }
+    focusedFileStartSnippet: focusedFileSource
+      ? { fileId: focusedFileId, preview: focusedFileSource }
       : undefined,
   };
 
-  const rawText = await callOpenAICompatible(
+  const agentResult = await runReadOnlyToolAgent({
     llm,
-    [
-      { role: 'system', content: systemPrompt },
-      ...recentHistory,
-      { role: 'user', content: JSON.stringify(userPayload) },
-    ],
-    true,
-    { timeoutMs: getConfiguredTimeoutMs(llm, 45) }
-  );
+    repoPath,
+    graph,
+    diffMode,
+    baseRef,
+    targetRef,
+    rawUnifiedDiff,
+    systemPrompt,
+    history: recentHistory,
+    userPrompt: JSON.stringify(userPayload),
+    maxSteps: 6,
+    expectJson: true,
+    onStep,
+  });
 
   const parsed = extractJson<{
     answer?: string;
     referencedFiles?: Array<{ fileId?: string; reason?: string }>;
     referencedDomainIds?: string[];
-  }>(rawText);
+  }>(agentResult.content);
 
   const referencedFiles = (parsed.referencedFiles || [])
     .filter((rf) => rf.fileId && validFileSet.has(rf.fileId))
@@ -814,6 +846,7 @@ JSON 格式：
     answer: parsed.answer?.trim() || '未能生成有效回答，请换一种问法重试。',
     referencedFiles,
     referencedDomainIds: Array.from(domainSet),
+    toolTrace: agentResult.toolTrace,
   };
 }
 

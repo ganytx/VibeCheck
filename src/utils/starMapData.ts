@@ -904,9 +904,10 @@ export function buildStarMapGraphData(params: {
     }
   });
 
-  // Render any remaining files not in a domain directly as standalone stars
+  // Render any remaining active files not in a domain directly as standalone stars
   for (const f of graph.files) {
     if (coveredFiles.has(f.id)) continue;
+    if (f.diffStatus === 'deleted' && !replayEntry) continue;
     if (diffOnly && f.diffStatus === 'unchanged') continue;
     const col = getClusterColor(f.directory || '(root)', clusterIds);
     nodes.push(

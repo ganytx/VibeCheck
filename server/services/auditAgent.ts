@@ -1,7 +1,9 @@
 import crypto from 'node:crypto';
 import type {
+  AgentToolTrace,
   AuditReport,
   ClaimVerification,
+  DiffMode,
   FileNode,
   LLMConfig,
   ProjectGraph,
@@ -9,117 +11,11 @@ import type {
 } from '../../shared/types.js';
 import type { RawGitDiffResult } from './gitService.js';
 import { parseResilientJson } from './jsonRepair.js';
+import { callOpenAICompatible, getConfiguredTimeoutMs } from './llmCompat.js';
+import { runReadOnlyToolAgent } from './readOnlyAgent.js';
 import { loadGlobalConfig, saveRepoStore, type RepoStore } from './storageService.js';
 
-interface ChatMessage {
-  role: 'system' | 'user' | 'assistant';
-  content: string;
-}
-
-function normalizeBaseUrl(baseUrl: string): string {
-  const trimmed = baseUrl.trim().replace(/\/+$/, '');
-  return trimmed || 'https://api.openai.com/v1';
-}
-
-export function getConfiguredTimeoutMs(config: LLMConfig, fallbackSeconds = 120): number {
-  const sec = Number(config.timeoutSeconds);
-  const clamped =
-    Number.isFinite(sec) && sec > 0 ? Math.max(20, Math.min(600, Math.round(sec))) : fallbackSeconds;
-  return clamped * 1000;
-}
-
-export async function callOpenAICompatible(
-  config: LLMConfig,
-  messages: ChatMessage[],
-  expectJson = true,
-  options?: { timeoutMs?: number; maxTokens?: number; allowThinking?: boolean }
-): Promise<string> {
-  const timeoutMs = options?.timeoutMs ?? getConfiguredTimeoutMs(config, 120);
-  const url = `${normalizeBaseUrl(config.baseUrl)}/chat/completions`;
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-  };
-  if (config.apiKey.trim()) {
-    headers['Authorization'] = `Bearer ${config.apiKey.trim()}`;
-  }
-
-  const isDeepSeek =
-    config.baseUrl.toLowerCase().includes('deepseek') ||
-    config.model.toLowerCase().includes('deepseek');
-
-  const body: Record<string, unknown> = {
-    model: config.model.trim() || 'deepseek-flash',
-    messages,
-    temperature: 0.15,
-  };
-  if (expectJson) {
-    body.response_format = { type: 'json_object' };
-  }
-  if (options?.maxTokens) {
-    body.max_tokens = options.maxTokens;
-  }
-  // DeepSeek V4 / deepseek-flash enables high-effort thinking by default (can take 45s+ per call);
-  // disable thinking for snappy interactive star-map Q&A, graph building & connectivity checks.
-  if (isDeepSeek && !options?.allowThinking) {
-    body.thinking = { type: 'disabled' };
-  }
-
-  const execute = async (payload: Record<string, unknown>) => {
-    const resp = await fetch(url, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    const rawBody = await resp.text();
-    return { resp, rawBody };
-  };
-
-  try {
-    let { resp, rawBody } = await execute(body);
-
-    // Graceful fallback if a proxy/provider rejects thinking or response_format fields
-    if (!resp.ok && (resp.status === 400 || resp.status === 422)) {
-      let retried = false;
-      if (body.thinking) {
-        delete body.thinking;
-        retried = true;
-      }
-      if (expectJson && body.response_format) {
-        delete body.response_format;
-        retried = true;
-      }
-      if (retried) {
-        ({ resp, rawBody } = await execute(body));
-      }
-    }
-
-    if (!resp.ok) {
-      throw new Error(`LLM API 返回错误 (${resp.status}, model=${config.model}): ${rawBody.slice(0, 300)}`);
-    }
-
-    const data = JSON.parse(rawBody) as {
-      choices?: Array<{ message?: { content?: string; reasoning_content?: string } }>;
-    };
-    const content = data.choices?.[0]?.message?.content;
-    if (!content) {
-      throw new Error('LLM API 返回内容为空');
-    }
-    return content;
-  } catch (err) {
-    const e = err as Error & { cause?: { code?: string; message?: string } };
-    if (e.name === 'TimeoutError' || e.name === 'AbortError') {
-      throw new Error(
-        `请求超时 (${Math.round(timeoutMs / 1000)}s)：等待 ${config.model} 响应超时，请检查网络或代理设置。`
-      );
-    }
-    if (e.message.startsWith('LLM API ')) {
-      throw e;
-    }
-    const detail = e.cause?.code || e.cause?.message || e.message;
-    throw new Error(`网络请求失败 (${url}): ${detail}`);
-  }
-}
+export { callOpenAICompatible, getConfiguredTimeoutMs };
 
 function extractJsonObject<T>(raw: string): T {
   return parseResilientJson<T>(raw);
@@ -616,7 +512,9 @@ export async function runAntiBsAudit(
   graph: ProjectGraph,
   store: RepoStore,
   rawDiff?: RawGitDiffResult,
-  userRequirement = ''
+  userRequirement = '',
+  diffOptions?: { diffMode?: DiffMode; baseRef?: string; targetRef?: string },
+  onStep?: (trace: AgentToolTrace) => void
 ): Promise<AuditReport> {
   const unifiedDiff = rawDiff?.unifiedDiff || graph.diff?.rawDiffPreview || '';
   const staticReport = runStaticAntiBsAudit(aiReport, graph, unifiedDiff, userRequirement);
@@ -678,9 +576,12 @@ export async function runAntiBsAudit(
    - 真正该重罚（拉低 trustScore、判 suspicious/bs_detected）的是：${hasReq ? '**漏做用户明确提出的需求/挑肥拣瘦**、' : ''}空口撒谎（汇报说做了但代码里根本没有）、偷懒占位（pass / TODO / NotImplementedError / 硬编码假数据 / 吞异常）、真实安全漏洞（SQL注入/eval/明文密钥）、或偷偷改坏无关逻辑。
    - 即使写代码 AI 在汇报里绝口不提某个用户要求，只要用户在原始需求里提了而 Diff 里没落地，就必须明确揪出来放进 \`claims\` 并置顶写进 \`correctionPrompt\`！
    - **不要把无伤大雅的架构品味差异误判为「敷衍/撒谎」**：例如已实质性拆分了巨型文件（如 2000 行拆到 600 行）就应客观肯定进展；React TSX 根组件或画布组件自带一定行数和 props 回调属于正常前端形态，可作为温和建议提及，但不应因此把如实落地的改动打成「存在敷衍」。
-2. **识别未提交基线的初始仓库**：
+2. **主动使用只读工具查证真实代码与完整 Diff（严禁凭摘要猜测！）**：
+   - 你拥有 5 个沙箱内只读工具：\`get_file_diff(path?)\`、\`read_file(path, startLine, endLine)\`、\`search_code(query, pathPrefix?)\`、\`get_neighbors(path)\`、\`list_files(pathPrefix?, keyword?)\`。
+   - 如果下方 Diff 预览被截断、涉及跨文件调用链/边界条件/未汇报暗改、或某条声称需要核实真实实现细节，**务必主动调用工具翻看真实源码和完整文件 Diff** 后再下结论！
+3. **识别未提交基线的初始仓库**：
    - 如果输入里 \`repoBaselineStatus === "uncommitted_initial_repo"\`，说明该仓库尚未做首次 \`git commit\`，Git 会把整个项目的所有文件都标为 \`added\`。此时**严禁**把汇报未提及的仓库其他既有文件误判为「未汇报暗改」，也不要因此扣分！只需核验明确提到的需求/改动项。
-3. **评分刻度校准**：
+4. **评分刻度校准**：
    - 85~100 (\`pass\`)：核心需求与汇报改动全部真实落地、无偷懒占位与高危隐患（即便还有可继续精简的架构建议，也应给 pass）。
    - 65~84 (\`pass\` 或 \`suspicious\`)：核心功能已落地，但存在局部夸大、个别小遗漏或新引入的明显复杂度风险。
    - 40~64 (\`suspicious\`)：存在明确的未落实需求/汇报项、占位/敷衍代码、或较严重的安全/暗改问题。
@@ -729,17 +630,24 @@ ${JSON.stringify(
   2
 )}
 
-=== 真实 Git Diff (截断至 14000 字符) ===
-${unifiedDiff.slice(0, 14000) || '（无 diff 内容）'}`;
+=== 真实 Git Diff 预览（前 6000 / 共 ${unifiedDiff.length} 字符；如需查看任意文件的完整 diff，请调用 get_file_diff）===
+${unifiedDiff.slice(0, 6000) || '（无 diff 内容）'}`;
 
-  const rawText = await callOpenAICompatible(
+  const agentResult = await runReadOnlyToolAgent({
     llm,
-    [
-      { role: 'system', content: systemPrompt },
-      { role: 'user', content: userPrompt },
-    ],
-    true
-  );
+    repoPath: graph.repoPath,
+    graph,
+    diffMode: diffOptions?.diffMode || 'working',
+    baseRef: diffOptions?.baseRef,
+    targetRef: diffOptions?.targetRef,
+    rawUnifiedDiff: unifiedDiff,
+    systemPrompt,
+    userPrompt,
+    maxSteps: 8,
+    expectJson: true,
+    onStep,
+  });
+  const rawText = agentResult.content;
 
   const parsed = extractJsonObject<{
     trustScore?: number;
@@ -777,6 +685,7 @@ ${unifiedDiff.slice(0, 14000) || '（无 diff 内容）'}`;
     shishanImpact: staticReport.shishanImpact,
     correctionPrompt: parsed.correctionPrompt || staticReport.correctionPrompt,
     externalReviewPrompt: staticReport.externalReviewPrompt,
+    toolTrace: agentResult.toolTrace,
   };
 
   store.audits = [finalReport, ...store.audits].slice(0, 15);

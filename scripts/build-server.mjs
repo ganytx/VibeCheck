@@ -11,6 +11,7 @@ await esbuild.build({
   platform: 'node',
   target: 'node18',
   format: 'cjs',
+  minify: true,
   keepNames: true,
   outfile: outFile,
   logLevel: 'info',

@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import type { DiffMode, GitCommitInfo } from '../../shared/types.js';
 
 const execFileAsync = promisify(execFile);
+const gitPrefixCache = new Map<string, string>();
 
 async function runGit(repoPath: string, args: string[], maxBuffer = 15 * 1024 * 1024): Promise<string> {
   const { stdout } = await execFileAsync('git', ['-C', repoPath, ...args], {
@@ -11,6 +12,20 @@ async function runGit(repoPath: string, args: string[], maxBuffer = 15 * 1024 * 
     encoding: 'utf8',
   });
   return stdout;
+}
+
+export async function getGitPrefix(repoPath: string): Promise<string> {
+  const key = repoPath.toLowerCase();
+  const cached = gitPrefixCache.get(key);
+  if (cached !== undefined) return cached;
+  try {
+    const out = (await runGit(repoPath, ['rev-parse', '--show-prefix'])).trim().replace(/\\/g, '/');
+    const prefix = out ? (out.endsWith('/') ? out : `${out}/`) : '';
+    gitPrefixCache.set(key, prefix);
+    return prefix;
+  } catch {
+    return '';
+  }
 }
 
 export async function isGitRepo(repoPath: string): Promise<boolean> {
@@ -52,7 +67,7 @@ export async function getRepoMeta(repoPath: string): Promise<RepoGitMeta> {
   }
 
   try {
-    const status = (await runGit(repoPath, ['status', '--porcelain'])).trim();
+    const status = (await runGit(repoPath, ['status', '--porcelain', '--', '.'])).trim();
     isDirty = status.length > 0;
   } catch {
     isDirty = false;
@@ -154,7 +169,7 @@ export async function getDiffDetails(
   let unifiedDiff = '';
   if (baseExists) {
     try {
-      const nameStatus = await runGit(repoPath, [...diffArgs, '--name-status']);
+      const nameStatus = await runGit(repoPath, [...diffArgs, '--relative', '--name-status', '--', '.']);
       for (const line of nameStatus.split(/\r?\n/)) {
         if (!line.trim()) continue;
         const parts = line.split('\t');
@@ -183,7 +198,7 @@ export async function getDiffDetails(
         }
       }
 
-      const numstat = await runGit(repoPath, [...diffArgs, '--numstat']);
+      const numstat = await runGit(repoPath, [...diffArgs, '--relative', '--numstat', '--', '.']);
       for (const line of numstat.split(/\r?\n/)) {
         if (!line.trim()) continue;
         const parts = line.split('\t');
@@ -200,16 +215,20 @@ export async function getDiffDetails(
         }
       }
 
-      unifiedDiff = await runGit(repoPath, [...diffArgs, '--unified=3']);
+      if (fileStats.size <= 300) {
+        unifiedDiff = await runGit(repoPath, [...diffArgs, '--relative', '--unified=3', '--', '.']);
+      } else {
+        unifiedDiff = await runGit(repoPath, [...diffArgs, '--relative', '--stat', '--', '.']);
+      }
     } catch {
       unifiedDiff = '';
     }
   }
 
-  // Include untracked files in working mode
+  // Include untracked files in working mode (scoped to repoPath)
   if (mode === 'working') {
     try {
-      const untracked = await runGit(repoPath, ['ls-files', '--others', '--exclude-standard']);
+      const untracked = await runGit(repoPath, ['ls-files', '--others', '--exclude-standard', '--', '.']);
       for (const rawPath of untracked.split(/\r?\n/)) {
         const filePath = normalizeGitPath(rawPath);
         if (!filePath) continue;
@@ -257,7 +276,8 @@ export async function getFileAtRef(
 ): Promise<string | null> {
   if (!ref || ref === '4b825dc642cb6eb9a060e54bf8d69288fbee4904') return null;
   try {
-    return await runGit(repoPath, ['show', `${ref}:${filePath}`]);
+    const prefix = await getGitPrefix(repoPath);
+    return await runGit(repoPath, ['show', `${ref}:${prefix}${filePath}`]);
   } catch {
     return null;
   }
@@ -272,7 +292,7 @@ export async function getFileUnifiedDiff(
 ): Promise<string> {
   let diffArgs: string[];
   if (mode === 'staged') {
-    diffArgs = ['diff', '--cached', '--unified=3', '--', filePath];
+    diffArgs = ['diff', '--cached', '--relative', '--unified=3', '--', filePath];
   } else if (mode === 'last_commit') {
     let base = 'HEAD~1';
     try {
@@ -280,11 +300,11 @@ export async function getFileUnifiedDiff(
     } catch {
       base = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
     }
-    diffArgs = ['diff', base, 'HEAD', '--unified=3', '--', filePath];
+    diffArgs = ['diff', base, 'HEAD', '--relative', '--unified=3', '--', filePath];
   } else if (mode === 'custom' && baseRef) {
-    diffArgs = ['diff', baseRef, targetRef || 'HEAD', '--unified=3', '--', filePath];
+    diffArgs = ['diff', baseRef, targetRef || 'HEAD', '--relative', '--unified=3', '--', filePath];
   } else {
-    diffArgs = ['diff', 'HEAD', '--unified=3', '--', filePath];
+    diffArgs = ['diff', 'HEAD', '--relative', '--unified=3', '--', filePath];
   }
 
   try {

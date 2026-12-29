@@ -14,19 +14,20 @@ import type {
   SymbolNode,
 } from '../shared/types';
 import { api } from './api';
-import { AuditPanel } from './components/AuditPanel';
-import { DiffHistoryPanel } from './components/DiffHistoryPanel';
 import { LogicGraphView } from './components/LogicGraphView';
 import { FloatingAgentChat } from './components/FloatingAgentChat';
 import { QuickEditorModal } from './components/QuickEditorModal';
+import {
+  RightReviewRail,
+  type MainTab,
+  type ReviewSubTab,
+} from './components/RightReviewRail';
 import {
   DEFAULT_DISPLAY_SETTINGS,
   SettingsModal,
   type GraphDisplaySettings,
 } from './components/SettingsModal';
-import { ShishanPanel } from './components/ShishanPanel';
 import { SelectionActionDock, StageViewSwitcher } from './components/StageOverlayControls';
-import { StarInspectorSidebar } from './components/StarInspectorSidebar';
 import {
   StarMapCanvas,
   type StarColorMode,
@@ -35,14 +36,13 @@ import {
 } from './components/StarMapCanvas';
 import { StarMapOverlayBar } from './components/StarMapOverlayBar';
 import { TopBar } from './components/TopBar';
+import { useRepoActions } from './hooks/useRepoActions';
 import {
   findFileOwnerDomainAndSub,
   getExpandableDomainAndSubIds,
 } from './utils/starMapData';
 
 type WorkspaceView = 'map' | 'flow';
-type MainTab = 'graph' | 'diff' | 'review';
-type ReviewSubTab = 'audit' | 'shishan';
 
 function loadDisplaySettings(): GraphDisplaySettings {
   try {
@@ -137,13 +137,6 @@ export default function App() {
 
   // Loading & Modals
   const [loadingGraph, setLoadingGraph] = useState(false);
-  const [enriching, setEnriching] = useState(false);
-  const [interpretProgress, setInterpretProgress] = useState<string | null>(null);
-  const stopInterpretRef = useRef(false);
-  const [loadingFileDetail, setLoadingFileDetail] = useState(false);
-  const [interpretingDomain, setInterpretingDomain] = useState(false);
-  const [auditing, setAuditing] = useState(false);
-  const [savingSnap, setSavingSnap] = useState(false);
   const [quickEditor, setQuickEditor] = useState<{
     filePath: string;
     line: number;
@@ -254,46 +247,45 @@ export default function App() {
     }
   };
 
-  const handleAnalyzeFileDetail = useCallback(
-    async (fileId: string, forceRefresh = false): Promise<boolean> => {
-      if (!activeRepoPath) return false;
-      setLoadingFileDetail(true);
-      try {
-        const res = await api.analyzeFileDetail({
-          repoPath: activeRepoPath,
-          filePath: fileId,
-          diffMode,
-          baseRef: diffMode === 'custom' ? baseRef : undefined,
-          targetRef: diffMode === 'custom' ? targetRef : undefined,
-          forceRefresh,
-        });
-        setGraph((prev) =>
-          prev ? { ...prev, files: prev.files.map((f) => (f.id === fileId ? res.file : f)) } : prev
-        );
-        showToast(
-          'ok',
-          res.cached
-            ? `已从哈希缓存载入 ${fileId} 的变量与逻辑细图`
-            : `Agent 已解析 ${fileId}（${res.file.symbols.length} 个类/函数/关键变量）`
-        );
-        return true;
-      } catch (e) {
-        showToast('error', (e as Error).message);
-        if ((e as Error).message.includes('设置')) setSettingsOpen(true);
-        return false;
-      } finally {
-        setLoadingFileDetail(false);
-      }
-    },
-    [activeRepoPath, diffMode, baseRef, targetRef, showToast]
-  );
+  const actions = useRepoActions({
+    activeRepoPath,
+    diffMode,
+    baseRef,
+    targetRef,
+    graph,
+    userRequirementInput,
+    aiReportInput,
+    setGraph,
+    setCommits,
+    setDiffHistory,
+    setAudits,
+    setSettingsOpen,
+    showToast,
+  });
+  const {
+    enriching,
+    interpretProgress,
+    loadingFileDetail,
+    interpretingDomain,
+    auditing,
+    auditSteps,
+    savingSnap,
+    handleAnalyzeFileDetail,
+    handleInterpretDomain,
+    handleOpenExternalEditor,
+    handleShowInFolder,
+    handleAgentBuild,
+    handleStopInterpret,
+    handleRunAudit,
+    handleSaveSnapshot,
+    handleGenerateShishanFix,
+  } = actions;
 
   const handleToggleDomainExpand = useCallback((domainId: string) => {
     setActiveFlow(null);
     setQaHighlightIds([]);
     setExpandedDomainIds((prev) => {
       if (prev.includes(domainId)) {
-        // Collapsing an outer domain also cleanly collapses any nested secondary sub-circles
         return prev.filter((id) => id !== domainId && !id.startsWith(`${domainId}::`));
       }
       return [...prev, domainId];
@@ -323,56 +315,6 @@ export default function App() {
     [graph]
   );
 
-  const handleInterpretDomain = useCallback(
-    async (domainId: string) => {
-      if (!activeRepoPath) return;
-      const rootDomainId = domainId.includes('::') ? domainId.split('::')[0] : domainId;
-      setInterpretingDomain(true);
-      try {
-        const res = await api.interpretDomain({
-          repoPath: activeRepoPath,
-          domainId: rootDomainId,
-          diffMode,
-          baseRef: diffMode === 'custom' ? baseRef : undefined,
-          targetRef: diffMode === 'custom' ? targetRef : undefined,
-        });
-        setGraph(res.graph);
-        showToast('ok', `已完成该功能圈解读（更新 ${res.updatedFileCount} 个文件说明）`);
-      } catch (e) {
-        showToast('error', (e as Error).message);
-        if ((e as Error).message.includes('设置')) setSettingsOpen(true);
-      } finally {
-        setInterpretingDomain(false);
-      }
-    },
-    [activeRepoPath, diffMode, baseRef, targetRef, showToast]
-  );
-
-  const handleOpenExternalEditor = useCallback(
-    async (filePath: string, line = 1) => {
-      if (!activeRepoPath) return;
-      try {
-        const res = await api.openInEditor(activeRepoPath, filePath, line);
-        showToast('ok', `已使用 ${res.editor} 打开 ${filePath}（第 ${res.line} 行）`);
-      } catch (e) {
-        showToast('error', (e as Error).message);
-      }
-    },
-    [activeRepoPath, showToast]
-  );
-
-  const handleShowInFolder = useCallback(
-    async (filePath: string) => {
-      if (!activeRepoPath) return;
-      try {
-        await api.showInFolder(activeRepoPath, filePath);
-      } catch (e) {
-        showToast('error', (e as Error).message);
-      }
-    },
-    [activeRepoPath, showToast]
-  );
-
   const handleOpenInLogicGraph = useCallback((filePath: string, functionName?: string) => {
     setWorkspaceView('flow');
     setLogicTarget({ filePath, functionName, token: Date.now() });
@@ -399,148 +341,6 @@ export default function App() {
     },
     [graph]
   );
-
-  const handleAgentBuild = async (mode: 'auto' | 'full' | 'continue' = 'auto') => {
-    if (!activeRepoPath) return;
-    stopInterpretRef.current = false;
-    setEnriching(true);
-    setInterpretProgress(mode === 'continue' ? '继续解读中...' : null);
-    let totalUpdated = 0;
-    let lastRemaining = 0;
-
-    try {
-      if (mode === 'continue') {
-        for (let step = 0; step < 40; step++) {
-          const res = await api.agentBuildGraph({
-            repoPath: activeRepoPath,
-            diffMode,
-            baseRef: diffMode === 'custom' ? baseRef : undefined,
-            targetRef: diffMode === 'custom' ? targetRef : undefined,
-            mode: 'continue',
-          });
-          setGraph(res.graph);
-          setCommits(res.commits);
-          setDiffHistory(res.diffHistory || []);
-          setAudits(res.audits);
-          totalUpdated += res.updatedFileCount;
-          lastRemaining = res.remainingCount;
-          setInterpretProgress(res.remainingCount > 0 ? `解读中 · 剩 ${res.remainingCount}` : null);
-          if (
-            res.remainingCount <= 0 ||
-            res.updatedFileCount === 0 ||
-            res.action === 'up_to_date' ||
-            stopInterpretRef.current
-          ) {
-            break;
-          }
-        }
-        if (stopInterpretRef.current && lastRemaining > 0) {
-          showToast(
-            'info',
-            `已暂停，本次新解读 ${totalUpdated} 个文件，剩余 ${lastRemaining} 个可随时继续`
-          );
-        } else if (totalUpdated === 0) {
-          showToast('ok', '全部代码文件均已解读完毕，无需继续');
-        } else {
-          showToast(
-            'ok',
-            lastRemaining > 0
-              ? `本次已完成 ${totalUpdated} 个文件解读，还剩 ${lastRemaining} 个可继续`
-              : `已完成全部代码文件解读（本次新增 ${totalUpdated} 个）`
-          );
-        }
-        return;
-      }
-
-      const res = await api.agentBuildGraph({
-        repoPath: activeRepoPath,
-        diffMode,
-        baseRef: diffMode === 'custom' ? baseRef : undefined,
-        targetRef: diffMode === 'custom' ? targetRef : undefined,
-        mode,
-      });
-      setGraph(res.graph);
-      setCommits(res.commits);
-      setDiffHistory(res.diffHistory || []);
-      setAudits(res.audits);
-      const msg =
-        res.action === 'up_to_date'
-          ? '当前 Git Diff 无新变动，星图已是最新（如需全量重跑请点右侧箭头选「全部重新解读」）'
-          : res.remainingCount > 0
-            ? `已完成本批 ${res.updatedFileCount} 个核心文件解读，剩余 ${res.remainingCount} 个代码文件可点「继续解读」分批续读`
-            : res.action === 'incremental_patch'
-              ? `已按 Git Diff 增量更新 ${res.updatedFileCount} 个节点并归类新增模块`
-              : `Agent 已完成全语言建图与主线提炼（${res.updatedFileCount} 节点 / ${res.edgeCount} 连线）`;
-      showToast('ok', msg);
-    } catch (e) {
-      const errMsg = (e as Error).message;
-      if (totalUpdated > 0) {
-        showToast(
-          'error',
-          `本次已保存 ${totalUpdated} 个文件解读，后续中断：${errMsg}（可点击「继续解读」接着完成）`
-        );
-      } else {
-        showToast('error', errMsg);
-      }
-      if (errMsg.includes('设置')) setSettingsOpen(true);
-    } finally {
-      setInterpretProgress(null);
-      setEnriching(false);
-    }
-  };
-
-  const handleRunAudit = async () => {
-    if (!activeRepoPath || (!aiReportInput.trim() && !userRequirementInput.trim())) return;
-    setAuditing(true);
-    try {
-      const res = await api.verifyAudit({
-        repoPath: activeRepoPath,
-        aiReport: aiReportInput,
-        userRequirement: userRequirementInput,
-        diffMode,
-        baseRef: diffMode === 'custom' ? baseRef : undefined,
-        targetRef: diffMode === 'custom' ? targetRef : undefined,
-      });
-      setAudits(res.audits);
-      showToast('info', `核验完成：可信度 ${res.report.trustScore}/100`);
-    } catch (e) {
-      showToast('error', (e as Error).message);
-    } finally {
-      setAuditing(false);
-    }
-  };
-
-  const handleSaveSnapshot = async () => {
-    if (!activeRepoPath) return;
-    setSavingSnap(true);
-    try {
-      const res = await api.saveSnapshot({
-        repoPath: activeRepoPath,
-        diffMode,
-        baseRef: diffMode === 'custom' ? baseRef : undefined,
-        targetRef: diffMode === 'custom' ? targetRef : undefined,
-        aiDeltaSummary: graph?.aiDeltaSummary,
-      });
-      setDiffHistory(res.diffHistory || []);
-      showToast('ok', `已将本轮变化记入历史：${res.snapshot.label}`);
-    } catch (e) {
-      showToast('error', (e as Error).message);
-    } finally {
-      setSavingSnap(false);
-    }
-  };
-
-  const handleGenerateShishanFix = async (fileId?: string): Promise<string> => {
-    if (!activeRepoPath) return '';
-    const res = await api.getShishanFixPrompt({
-      repoPath: activeRepoPath,
-      fileId,
-      diffMode,
-      baseRef: diffMode === 'custom' ? baseRef : undefined,
-      targetRef: diffMode === 'custom' ? targetRef : undefined,
-    });
-    return res.prompt;
-  };
 
   // Derived selection state
   const viewLevel: StarViewLevel = drillFileId
@@ -594,10 +394,13 @@ export default function App() {
     selectedDomain || (selectedFile && selectedFile.diffStatus !== 'deleted')
   );
 
+  const hasTitleBarOverlay = Boolean(window.vibecheckDesktop?.hasTitleBarOverlay);
+
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#07080a] text-[#e6e8ec]">
       <TopBar
         isDesktop={isDesktop}
+        hasTitleBarOverlay={hasTitleBarOverlay}
         repoInput={repoInput}
         onChangeRepoInput={setRepoInput}
         activeRepoPath={activeRepoPath}
@@ -623,10 +426,7 @@ export default function App() {
         onSelectFolder={() => void handleSelectFolder()}
         onLoadRepo={(p, opts) => void loadRepo(p, opts)}
         onAgentBuild={(mode) => void handleAgentBuild(mode)}
-        onStopInterpret={() => {
-          stopInterpretRef.current = true;
-          showToast('info', '正在完成当前这一批并安全暂停...');
-        }}
+        onStopInterpret={handleStopInterpret}
         onInterpretDomain={(did) => void handleInterpretDomain(did)}
         onInterpretFile={(fid) => {
           void handleAnalyzeFileDetail(fid, true).then((ok) => {
@@ -872,190 +672,110 @@ export default function App() {
           )}
         </main>
 
-        {/* Right Control & Review Rail (clean 3 tabs: 星图/详情 | 变化 | 审查) */}
-        <aside className="flex w-[340px] shrink-0 flex-col border-l border-[#1d2028] bg-[#111216]">
-          <div className="grid shrink-0 grid-cols-3 border-b border-[#1d2028] bg-[#0e1014] p-1 text-[11.5px]">
-            {(
-              [
-                ['graph', workspaceView === 'flow' ? '详情' : '星图', 0, ''],
-                ['diff', '变化', changedCount, 'bg-[#2e2414] text-[#e09145]'],
-                ['review', '审查', graph?.health.dangerFiles.length || 0, 'bg-[#3a2022] text-[#e08b8b]'],
-              ] as const
-            ).map(([tabId, label, badgeCount, badgeStyle]) => (
-              <button
-                key={tabId}
-                type="button"
-                onClick={() => setMainTab(tabId)}
-                className={`flex items-center justify-center gap-1 rounded py-1.5 font-medium transition cursor-pointer ${
-                  mainTab === tabId
-                    ? 'bg-[#1c202a] text-[#f1f3f7]'
-                    : 'text-[#7d8390] hover:text-[#cfd4dc]'
-                }`}
-              >
-                <span>{label}</span>
-                {badgeCount > 0 && (
-                  <span className={`rounded px-1 font-mono text-[9.5px] ${badgeStyle}`}>
-                    {badgeCount}
-                  </span>
-                )}
-              </button>
-            ))}
-          </div>
-
-          <div className="min-h-0 flex-1 overflow-hidden">
-            {mainTab === 'graph' && (
-              <StarInspectorSidebar
-                graph={graph}
-                workspaceView={workspaceView}
-                activeRepoPath={activeRepoPath}
-                changedCount={changedCount}
-                searchQuery={searchQuery}
-                onChangeSearchQuery={setSearchQuery}
-                colorMode={colorMode}
-                onChangeColorMode={setColorMode}
-                diffOnly={diffOnly}
-                onChangeDiffOnly={setDiffOnly}
-                clusterIds={clusterIds}
-                selectedClusterId={selectedClusterId}
-                onToggleCluster={setSelectedClusterId}
-                drillFile={drillFile}
-                selectedDomain={selectedDomain}
-                selectedSymbolGroup={selectedSymbolGroup}
-                selectedFile={selectedFile}
-                selectedSymbol={selectedSymbol}
-                incomingFiles={incomingFiles}
-                interpretingDomain={interpretingDomain}
-                loadingFileDetail={loadingFileDetail}
-                onEnterDomain={handleToggleDomainExpand}
-                onInterpretDomain={(did) => void handleInterpretDomain(did)}
-                onEnterSymbolGroup={handleToggleSymbolGroupExpand}
-                onSelectSymbolInGroup={(gid, sid) => {
-                  setExpandedSymbolGroupIds((prev) => (prev.includes(gid) ? prev : [...prev, gid]));
-                  setSelectedNodeId(sid);
-                }}
-                onDrillDownFile={handleDrillDownFile}
-                onAnalyzeFileDetail={(fid, force) => {
-                  void handleAnalyzeFileDetail(fid, force).then((ok) => {
-                    if (ok && drillFileId !== fid) {
-                      setWorkspaceView('map');
-                      setDrillFileId(fid);
-                      setExpandedSymbolGroupIds([]);
-                    }
-                  });
-                }}
-                onFocusFile={handleFocusFile}
-                onQuickEdit={(fp, line, label) => setQuickEditor({ filePath: fp, line, label })}
-                onOpenExternalEditor={(fp, line) => void handleOpenExternalEditor(fp, line)}
-                onOpenInLogicGraph={handleOpenInLogicGraph}
-              />
-            )}
-
-            {mainTab === 'diff' && (
-              <DiffHistoryPanel
-                repoPath={activeRepoPath}
-                diffMode={diffMode}
-                baseRef={diffMode === 'custom' ? baseRef : undefined}
-                targetRef={diffMode === 'custom' ? targetRef : undefined}
-                graph={graph}
-                diffHistory={diffHistory}
-                commits={commits}
-                replayEntry={replayEntry}
-                enriching={enriching}
-                savingSnap={savingSnap}
-                onRunDiffInterpret={() => void handleAgentBuild('auto')}
-                onSaveSnapshot={() => void handleSaveSnapshot()}
-                onSelectReplay={(entry) => {
-                  setReplayEntry(entry);
-                  setActiveFlow(null);
-                  setDrillFileId(null);
-                  if (entry) {
-                    setWorkspaceView('map');
-                    setColorMode('diff');
-                    const ids = entry.files.map((f) => f.filePath);
-                    if (ids.length > 0) setTimeout(() => starMapRef.current?.fitNodes(ids), 90);
-                  } else {
-                    setColorMode('cluster');
-                  }
-                }}
-                onInspectCommit={(commitHash) => {
-                  setReplayEntry(null);
-                  setDiffMode('custom');
-                  setBaseRef(`${commitHash}~1`);
-                  setTargetRef(commitHash);
-                  setWorkspaceView('map');
-                  setColorMode('diff');
-                  void loadRepo(activeRepoPath, {
-                    mode: 'custom',
-                    bRef: `${commitHash}~1`,
-                    tRef: commitHash,
-                  });
-                }}
-                onFocusFile={handleFocusFile}
-                onQuickEditFile={(fp, line, label) => setQuickEditor({ filePath: fp, line, label })}
-              />
-            )}
-
-            {mainTab === 'review' && (
-              <div className="flex h-full flex-col overflow-hidden">
-                <div className="grid shrink-0 grid-cols-2 border-b border-[#1f222b] px-3 pt-2.5 text-[11.5px]">
-                  {(
-                    [
-                      ['audit', '防糊弄核验'],
-                      ['shishan', '史山评估'],
-                    ] as const
-                  ).map(([sub, label]) => (
-                    <button
-                      key={sub}
-                      type="button"
-                      onClick={() => setReviewSubTab(sub)}
-                      className={`border-b-2 pb-2 font-medium transition cursor-pointer ${
-                        reviewSubTab === sub
-                          ? 'border-[#3b82f6] text-[#f1f3f7]'
-                          : 'border-transparent text-[#737885] hover:text-[#cfd4dc]'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="min-h-0 flex-1 overflow-y-auto p-3.5">
-                  {reviewSubTab === 'audit' && (
-                    <AuditPanel
-                      userRequirementInput={userRequirementInput}
-                      onChangeUserRequirementInput={setUserRequirementInput}
-                      aiReportInput={aiReportInput}
-                      onChangeReportInput={setAiReportInput}
-                      auditing={auditing}
-                      latestAudit={latestAudit}
-                      llmEnabled={llmConfig.enabled}
-                      onRunAudit={handleRunAudit}
-                      onFocusFile={handleFocusFile}
-                    />
-                  )}
-                  {reviewSubTab === 'shishan' && (
-                    <ShishanPanel
-                      graph={graph}
-                      onShowShishanOverlay={() => {
-                        setWorkspaceView('map');
-                        setDrillFileId(null);
-                        setActiveFlow(null);
-                        setReplayEntry(null);
-                        if (graph) {
-                          setExpandedDomainIds(getExpandableDomainAndSubIds(graph));
-                        }
-                        setColorMode('shishan');
-                      }}
-                      onFocusFile={handleFocusFile}
-                      onDrillDownFile={handleDrillDownFile}
-                      onGenerateFixPrompt={handleGenerateShishanFix}
-                    />
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
-        </aside>
+        <RightReviewRail
+          workspaceView={workspaceView}
+          mainTab={mainTab}
+          onChangeMainTab={setMainTab}
+          reviewSubTab={reviewSubTab}
+          onChangeReviewSubTab={setReviewSubTab}
+          graph={graph}
+          activeRepoPath={activeRepoPath}
+          diffMode={diffMode}
+          baseRef={baseRef}
+          targetRef={targetRef}
+          changedCount={changedCount}
+          searchQuery={searchQuery}
+          onChangeSearchQuery={setSearchQuery}
+          colorMode={colorMode}
+          onChangeColorMode={setColorMode}
+          diffOnly={diffOnly}
+          onChangeDiffOnly={setDiffOnly}
+          clusterIds={clusterIds}
+          selectedClusterId={selectedClusterId}
+          onToggleCluster={setSelectedClusterId}
+          drillFile={drillFile}
+          selectedDomain={selectedDomain}
+          selectedSymbolGroup={selectedSymbolGroup}
+          selectedFile={selectedFile}
+          selectedSymbol={selectedSymbol}
+          incomingFiles={incomingFiles}
+          interpretingDomain={interpretingDomain}
+          loadingFileDetail={loadingFileDetail}
+          diffHistory={diffHistory}
+          commits={commits}
+          replayEntry={replayEntry}
+          enriching={enriching}
+          savingSnap={savingSnap}
+          userRequirementInput={userRequirementInput}
+          onChangeUserRequirementInput={setUserRequirementInput}
+          aiReportInput={aiReportInput}
+          onChangeReportInput={setAiReportInput}
+          auditing={auditing}
+          auditSteps={auditSteps}
+          latestAudit={latestAudit}
+          llmEnabled={llmConfig.enabled}
+          onEnterDomain={handleToggleDomainExpand}
+          onInterpretDomain={(did) => void handleInterpretDomain(did)}
+          onEnterSymbolGroup={handleToggleSymbolGroupExpand}
+          onSelectSymbolInGroup={(gid, sid) => {
+            setExpandedSymbolGroupIds((prev) => (prev.includes(gid) ? prev : [...prev, gid]));
+            setSelectedNodeId(sid);
+          }}
+          onDrillDownFile={handleDrillDownFile}
+          onAnalyzeFileDetail={(fid, force) => {
+            void handleAnalyzeFileDetail(fid, force).then((ok) => {
+              if (ok && drillFileId !== fid) {
+                setWorkspaceView('map');
+                setDrillFileId(fid);
+                setExpandedSymbolGroupIds([]);
+              }
+            });
+          }}
+          onFocusFile={handleFocusFile}
+          onQuickEdit={(fp, line, label) => setQuickEditor({ filePath: fp, line, label })}
+          onOpenExternalEditor={(fp, line) => void handleOpenExternalEditor(fp, line)}
+          onOpenInLogicGraph={handleOpenInLogicGraph}
+          onRunDiffInterpret={() => void handleAgentBuild('auto')}
+          onSaveSnapshot={() => void handleSaveSnapshot()}
+          onSelectReplay={(entry) => {
+            setReplayEntry(entry);
+            setActiveFlow(null);
+            setDrillFileId(null);
+            if (entry) {
+              setWorkspaceView('map');
+              setColorMode('diff');
+              const ids = entry.files.map((f) => f.filePath);
+              if (ids.length > 0) setTimeout(() => starMapRef.current?.fitNodes(ids), 90);
+            } else {
+              setColorMode('cluster');
+            }
+          }}
+          onInspectCommit={(commitHash) => {
+            setReplayEntry(null);
+            setDiffMode('custom');
+            setBaseRef(`${commitHash}~1`);
+            setTargetRef(commitHash);
+            setWorkspaceView('map');
+            setColorMode('diff');
+            void loadRepo(activeRepoPath, {
+              mode: 'custom',
+              bRef: `${commitHash}~1`,
+              tRef: commitHash,
+            });
+          }}
+          onRunAudit={handleRunAudit}
+          onShowShishanOverlay={() => {
+            setWorkspaceView('map');
+            setDrillFileId(null);
+            setActiveFlow(null);
+            setReplayEntry(null);
+            if (graph) {
+              setExpandedDomainIds(getExpandableDomainAndSubIds(graph));
+            }
+            setColorMode('shishan');
+          }}
+          onGenerateFixPrompt={handleGenerateShishanFix}
+        />
       </div>
 
       {toast && (

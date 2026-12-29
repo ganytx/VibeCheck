@@ -1,6 +1,7 @@
 import type {
   AgentAskRequest,
   AgentAskResponse,
+  AgentToolTrace,
   AuditReport,
   DiffHistoryEntry,
   DiffMode,
@@ -17,9 +18,68 @@ declare global {
     vibecheckDesktop?: {
       isDesktop: boolean;
       platform: string;
+      shell?: 'electron' | 'webview2';
+      hasTitleBarOverlay?: boolean;
       selectFolder: () => Promise<string | null>;
     };
   }
+}
+
+async function streamPostSse<T>(
+  url: string,
+  body: unknown,
+  onStep?: (step: AgentToolTrace) => void
+): Promise<T> {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const errData = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(errData.error || `请求失败 (${res.status})`);
+  }
+  if (!res.body) {
+    throw new Error('响应流不可用');
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  let finalData: T | undefined;
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const parts = buffer.split(/\r?\n\r?\n/);
+    buffer = parts.pop() || '';
+    for (const part of parts) {
+      const line = part
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .find((l) => l.startsWith('data:'));
+      if (!line) continue;
+      const jsonStr = line.slice(5).trim();
+      if (!jsonStr) continue;
+      const evt = JSON.parse(jsonStr) as
+        | { type: 'step'; step: AgentToolTrace }
+        | { type: 'result'; data: T }
+        | { type: 'error'; error: string };
+      if (evt.type === 'step') {
+        onStep?.(evt.step);
+      } else if (evt.type === 'result') {
+        finalData = evt.data;
+      } else if (evt.type === 'error') {
+        throw new Error(evt.error || 'Agent 执行失败');
+      }
+    }
+  }
+
+  if (finalData === undefined) {
+    throw new Error('未收到 Agent 最终返回');
+  }
+  return finalData;
 }
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
@@ -223,6 +283,18 @@ export const api = {
       body: JSON.stringify(params),
     }),
 
+  verifyAuditStream: (
+    params: {
+      repoPath: string;
+      aiReport: string;
+      userRequirement?: string;
+      diffMode: DiffMode;
+      baseRef?: string;
+      targetRef?: string;
+    },
+    onStep?: (step: AgentToolTrace) => void
+  ) => streamPostSse<{ report: AuditReport; audits: AuditReport[] }>('/api/audit/verify-stream', params, onStep),
+
   getShishanFixPrompt: (params: {
     repoPath: string;
     fileId?: string;
@@ -240,4 +312,7 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(params),
     }),
+
+  askAgentStream: (params: AgentAskRequest, onStep?: (step: AgentToolTrace) => void) =>
+    streamPostSse<AgentAskResponse>('/api/agent/ask-stream', params, onStep),
 };

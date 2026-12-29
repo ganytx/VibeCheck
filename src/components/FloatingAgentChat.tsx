@@ -7,7 +7,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { DiffMode } from '../../shared/types';
+import type { AgentToolTrace, DiffMode } from '../../shared/types';
 import { api } from '../api';
 import type { StarViewLevel } from './StarMapCanvas';
 
@@ -18,6 +18,7 @@ interface ChatMessageItem {
   mode?: 'llm' | 'static';
   referencedFiles?: Array<{ fileId: string; reason: string }>;
   referencedDomainIds?: string[];
+  toolTrace?: AgentToolTrace[];
 }
 
 interface FloatingAgentChatProps {
@@ -67,6 +68,7 @@ export function FloatingAgentChat({
   const [open, setOpen] = useState(false);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
+  const [liveSteps, setLiveSteps] = useState<AgentToolTrace[]>([]);
   const [messages, setMessages] = useState<ChatMessageItem[]>([]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -137,27 +139,31 @@ export function FloatingAgentChat({
     setMessages((prev) => [...prev, userMsg]);
     setInput('');
     setLoading(true);
+    setLiveSteps([]);
 
     try {
       const historyPayload = messages.slice(-6).map((m) => ({
         role: m.role,
         content: m.content,
       }));
-      const res = await api.askAgent({
-        repoPath,
-        question: trimmed,
-        diffMode,
-        baseRef,
-        targetRef,
-        context: {
-          viewLevel,
-          activeDomainId,
-          selectedFileId,
-          drillFileId,
-          activeFlowName: activeFlowName || null,
+      const res = await api.askAgentStream(
+        {
+          repoPath,
+          question: trimmed,
+          diffMode,
+          baseRef,
+          targetRef,
+          context: {
+            viewLevel,
+            activeDomainId,
+            selectedFileId,
+            drillFileId,
+            activeFlowName: activeFlowName || null,
+          },
+          history: historyPayload,
         },
-        history: historyPayload,
-      });
+        (step) => setLiveSteps((prev) => [...prev, step])
+      );
 
       const botMsg: ChatMessageItem = {
         id: `a-${Date.now()}`,
@@ -166,6 +172,7 @@ export function FloatingAgentChat({
         mode: res.mode,
         referencedFiles: res.referencedFiles,
         referencedDomainIds: res.referencedDomainIds,
+        toolTrace: res.toolTrace,
       };
       setMessages((prev) => [...prev, botMsg]);
 
@@ -187,6 +194,7 @@ export function FloatingAgentChat({
         },
       ]);
     } finally {
+      setLiveSteps([]);
       setLoading(false);
     }
   };
@@ -229,7 +237,7 @@ export function FloatingAgentChat({
             <MessageSquare className="h-3.5 w-3.5 text-[#60a5fa]" />
             <span>星图随行问答</span>
             <span className="rounded bg-[#1e222d] px-1.5 py-0.5 text-[10px] font-normal text-[#8b909a]">
-              {llmEnabled ? 'LLM' : '离线检索'}
+              {llmEnabled ? '只读 Agent' : '离线检索'}
             </span>
           </div>
           <div className="mt-0.5 truncate text-[10.5px] text-[#737885]">{contextLabel}</div>
@@ -307,6 +315,27 @@ export function FloatingAgentChat({
                 {m.content}
               </div>
 
+              {m.role === 'assistant' && m.toolTrace && m.toolTrace.length > 0 && (
+                <details className="mt-1 w-full rounded border border-[#202430] bg-[#12141b] px-2 py-1 text-[10.5px] text-[#8b909a]">
+                  <summary className="cursor-pointer select-none text-[#93c5fd] hover:text-white">
+                    已实查 {m.toolTrace.length} 处源码/Diff
+                  </summary>
+                  <div className="mt-1 flex flex-col gap-1 border-t border-[#1e222e] pt-1">
+                    {m.toolTrace.map((t, idx) => (
+                      <div key={`${t.tool}-${idx}`} className="flex items-center gap-1.5">
+                        <span className="shrink-0 rounded bg-[#1d2230] px-1 py-0.5 font-mono text-[9.5px] text-[#a5b4fc]">
+                          {t.tool}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate font-mono text-[#cfd4dc]" title={t.target}>
+                          {t.target}
+                        </span>
+                        <span className="shrink-0 text-[9.5px] text-[#737885]">{t.summary}</span>
+                      </div>
+                    ))}
+                  </div>
+                </details>
+              )}
+
               {m.role === 'assistant' && m.referencedFiles && m.referencedFiles.length > 0 && (
                 <div className="mt-1.5 flex w-full flex-col gap-1">
                   {m.referencedFiles.map((rf) => (
@@ -338,9 +367,30 @@ export function FloatingAgentChat({
         )}
 
         {loading && (
-          <div className="inline-flex items-center gap-1.5 rounded-lg border border-[#22252e] bg-[#161820] px-2.5 py-2 text-[#8b909a]">
-            <Loader2 className="h-3.5 w-3.5 animate-spin text-[#60a5fa]" />
-            <span>正在定位代码并回答...</span>
+          <div className="flex flex-col gap-1.5 rounded-lg border border-[#22252e] bg-[#161820] px-2.5 py-2 text-[#8b909a]">
+            <div className="inline-flex items-center gap-1.5">
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-[#60a5fa]" />
+              <span>
+                {liveSteps.length > 0
+                  ? `只读 Agent 正在实查代码（已查 ${liveSteps.length} 处）...`
+                  : '正在定位代码并思考...'}
+              </span>
+            </div>
+            {liveSteps.length > 0 && (
+              <div className="flex flex-col gap-1 border-t border-[#222632] pt-1.5">
+                {liveSteps.slice(-4).map((t, idx) => (
+                  <div key={`${t.tool}-${idx}`} className="flex items-center gap-1.5 text-[10.5px]">
+                    <span className="shrink-0 rounded bg-[#1e2433] px-1 py-0.5 font-mono text-[9.5px] text-[#93c5fd]">
+                      {t.tool}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate font-mono text-[#cfd4dc]">
+                      {t.target}
+                    </span>
+                    <span className="shrink-0 text-[9.5px] text-[#737885]">{t.summary}</span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </div>

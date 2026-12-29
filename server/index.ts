@@ -42,7 +42,25 @@ import {
 
 const app = express();
 const PORT = Number(process.env.PORT || 3456);
-const recentGraphCache = new Map<string, { ts: number; graph: Awaited<ReturnType<typeof analyzeRepository>>['graph'] }>();
+const recentGraphCache = new Map<
+  string,
+  {
+    ts: number;
+    graph: Awaited<ReturnType<typeof analyzeRepository>>['graph'];
+    rawUnifiedDiff: string;
+  }
+>();
+
+function initSse(res: express.Response) {
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+}
+
+function sendSse(res: express.Response, payload: Record<string, unknown>) {
+  res.write(`data: ${JSON.stringify(payload)}\n\n`);
+}
 
 app.use(cors());
 app.use(express.json({ limit: '5mb' }));
@@ -144,7 +162,7 @@ app.post('/api/repo/analyze', async (req, res) => {
       res.status(400).json({ error: '请提供有效的本地仓库路径' });
       return;
     }
-    const { graph, store } = await analyzeRepository({
+    const { graph, rawDiff, store } = await analyzeRepository({
       repoPath: repoPath.trim(),
       diffMode: diffMode || 'working',
       baseRef,
@@ -152,10 +170,14 @@ app.post('/api/repo/analyze', async (req, res) => {
       forceRefresh: Boolean(forceRefresh),
     });
 
-    recentGraphCache.set(`${graph.repoPath}::${diffMode || 'working'}`, {
-      ts: Date.now(),
-      graph,
-    });
+    recentGraphCache.set(
+      `${graph.repoPath}::${diffMode || 'working'}::${baseRef || ''}::${targetRef || ''}`,
+      {
+        ts: Date.now(),
+        graph,
+        rawUnifiedDiff: rawDiff?.unifiedDiff || graph.diff?.rawDiffPreview || '',
+      }
+    );
 
     const commits = graph.isGitRepo ? await getRecentCommits(graph.repoPath, 20) : [];
 
@@ -252,10 +274,14 @@ app.post('/api/repo/domain-interpret', async (req, res) => {
       baseRef,
       targetRef,
     });
-    recentGraphCache.set(`${refreshed.graph.repoPath}::${diffMode || 'working'}`, {
-      ts: Date.now(),
-      graph: refreshed.graph,
-    });
+    recentGraphCache.set(
+      `${refreshed.graph.repoPath}::${diffMode || 'working'}::${baseRef || ''}::${targetRef || ''}`,
+      {
+        ts: Date.now(),
+        graph: refreshed.graph,
+        rawUnifiedDiff: refreshed.rawDiff?.unifiedDiff || refreshed.graph.diff?.rawDiffPreview || '',
+      }
+    );
     res.json({
       ...result,
       graph: refreshed.graph,
@@ -696,7 +722,26 @@ app.post('/api/repo/snapshot', async (req, res) => {
   }
 });
 
-// === Floating Context-Aware Star Map Q&A Agent ===
+// === Floating Context-Aware Star Map Q&A Agent (with Read-Only Tool Calling) ===
+async function resolveAskGraphContext(body: AgentAskRequest) {
+  const mode = body.diffMode || 'working';
+  const resolvedPath = path.resolve(body.repoPath);
+  const cacheKey = `${resolvedPath}::${mode}::${body.baseRef || ''}::${body.targetRef || ''}`;
+  const cached = recentGraphCache.get(cacheKey);
+  if (cached && Date.now() - cached.ts < 60_000) {
+    return { graph: cached.graph, rawUnifiedDiff: cached.rawUnifiedDiff, mode };
+  }
+  const analyzed = await analyzeRepository({
+    repoPath: resolvedPath,
+    diffMode: mode,
+    baseRef: body.baseRef,
+    targetRef: body.targetRef,
+  });
+  const rawUnifiedDiff = analyzed.rawDiff?.unifiedDiff || analyzed.graph.diff?.rawDiffPreview || '';
+  recentGraphCache.set(cacheKey, { ts: Date.now(), graph: analyzed.graph, rawUnifiedDiff });
+  return { graph: analyzed.graph, rawUnifiedDiff, mode };
+}
+
 app.post('/api/agent/ask', async (req, res) => {
   try {
     const body = req.body as AgentAskRequest;
@@ -704,27 +749,17 @@ app.post('/api/agent/ask', async (req, res) => {
       res.status(400).json({ error: '请提供 repoPath 与提问内容' });
       return;
     }
-    const mode = body.diffMode || 'working';
-    const resolvedPath = path.resolve(body.repoPath);
-    const cacheKey = `${resolvedPath}::${mode}`;
-    const cached = recentGraphCache.get(cacheKey);
-    let graph = cached && Date.now() - cached.ts < 60_000 ? cached.graph : null;
-    if (!graph) {
-      const analyzed = await analyzeRepository({
-        repoPath: resolvedPath,
-        diffMode: mode,
-        baseRef: body.baseRef,
-        targetRef: body.targetRef,
-      });
-      graph = analyzed.graph;
-      recentGraphCache.set(cacheKey, { ts: Date.now(), graph });
-    }
+    const { graph, rawUnifiedDiff, mode } = await resolveAskGraphContext(body);
     const result = await askStarMapAgent({
       repoPath: graph.repoPath,
       question: body.question.trim(),
       graph,
       context: body.context,
       history: body.history,
+      diffMode: mode,
+      baseRef: body.baseRef,
+      targetRef: body.targetRef,
+      rawUnifiedDiff,
     });
     res.json(result);
   } catch (err) {
@@ -732,7 +767,36 @@ app.post('/api/agent/ask', async (req, res) => {
   }
 });
 
-// === Pillar 3: Anti-BS Verification & Shishan Correction Prompt ===
+app.post('/api/agent/ask-stream', async (req, res) => {
+  const body = req.body as AgentAskRequest;
+  if (!body.repoPath || !body.question?.trim()) {
+    res.status(400).json({ error: '请提供 repoPath 与提问内容' });
+    return;
+  }
+  initSse(res);
+  try {
+    const { graph, rawUnifiedDiff, mode } = await resolveAskGraphContext(body);
+    const result = await askStarMapAgent({
+      repoPath: graph.repoPath,
+      question: body.question.trim(),
+      graph,
+      context: body.context,
+      history: body.history,
+      diffMode: mode,
+      baseRef: body.baseRef,
+      targetRef: body.targetRef,
+      rawUnifiedDiff,
+      onStep: (step) => sendSse(res, { type: 'step', step }),
+    });
+    sendSse(res, { type: 'result', data: result });
+  } catch (err) {
+    sendSse(res, { type: 'error', error: (err as Error).message });
+  } finally {
+    res.end();
+  }
+});
+
+// === Pillar 3: Anti-BS Verification & Shishan Correction Prompt (with Read-Only Tool Calling) ===
 app.post('/api/audit/verify', async (req, res) => {
   try {
     const { repoPath, aiReport, userRequirement, diffMode, baseRef, targetRef } = req.body as {
@@ -749,16 +813,62 @@ app.post('/api/audit/verify', async (req, res) => {
       res.status(400).json({ error: '请至少粘贴「我的原始需求」或「写代码 AI 的汇报」其中一项' });
       return;
     }
+    const mode = diffMode || 'working';
     const { graph, rawDiff, store } = await analyzeRepository({
       repoPath,
-      diffMode: diffMode || 'working',
+      diffMode: mode,
       baseRef,
       targetRef,
     });
-    const report = await runAntiBsAudit(cleanReport, graph, store, rawDiff, cleanReq);
+    const report = await runAntiBsAudit(cleanReport, graph, store, rawDiff, cleanReq, {
+      diffMode: mode,
+      baseRef,
+      targetRef,
+    });
     res.json({ report, audits: store.audits });
   } catch (err) {
     res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+app.post('/api/audit/verify-stream', async (req, res) => {
+  const { repoPath, aiReport, userRequirement, diffMode, baseRef, targetRef } = req.body as {
+    repoPath: string;
+    aiReport?: string;
+    userRequirement?: string;
+    diffMode?: DiffMode;
+    baseRef?: string;
+    targetRef?: string;
+  };
+  const cleanReport = (aiReport || '').trim();
+  const cleanReq = (userRequirement || '').trim();
+  if (!cleanReport && !cleanReq) {
+    res.status(400).json({ error: '请至少粘贴「我的原始需求」或「写代码 AI 的汇报」其中一项' });
+    return;
+  }
+  initSse(res);
+  try {
+    const mode = diffMode || 'working';
+    const { graph, rawDiff, store } = await analyzeRepository({
+      repoPath,
+      diffMode: mode,
+      baseRef,
+      targetRef,
+    });
+    const report = await runAntiBsAudit(
+      cleanReport,
+      graph,
+      store,
+      rawDiff,
+      cleanReq,
+      { diffMode: mode, baseRef, targetRef },
+      (step) => sendSse(res, { type: 'step', step })
+    );
+    sendSse(res, { type: 'result', data: { report, audits: store.audits } });
+  } catch (err) {
+    sendSse(res, { type: 'error', error: (err as Error).message });
+  } finally {
+    res.end();
   }
 });
 

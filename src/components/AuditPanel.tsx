@@ -8,7 +8,7 @@ import {
   Loader2,
   XCircle,
 } from 'lucide-react';
-import type { AuditReport } from '../../shared/types';
+import type { AgentToolTrace, AuditReport } from '../../shared/types';
 
 interface AuditPanelProps {
   userRequirementInput: string;
@@ -16,6 +16,7 @@ interface AuditPanelProps {
   aiReportInput: string;
   onChangeReportInput: (val: string) => void;
   auditing: boolean;
+  auditSteps?: AgentToolTrace[];
   latestAudit: AuditReport | null;
   llmEnabled: boolean;
   onRunAudit: () => void;
@@ -28,6 +29,7 @@ export function AuditPanel({
   aiReportInput,
   onChangeReportInput,
   auditing,
+  auditSteps = [],
   latestAudit,
   llmEnabled,
   onRunAudit,
@@ -94,6 +96,35 @@ export function AuditPanel({
         </div>
       </div>
 
+      {/* Live Tool-Calling Audit Progress */}
+      {auditing && (
+        <div className="rounded-md border border-[#24324a] bg-[#101520] p-2.5 text-[11px]">
+          <div className="flex items-center gap-1.5 font-medium text-[#93c5fd]">
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            <span>
+              {auditSteps.length > 0
+                ? `只读 Agent 正在翻阅源码与 Diff（已查 ${auditSteps.length} 处）...`
+                : '只读 Agent 正在启动并规划核验...'}
+            </span>
+          </div>
+          {auditSteps.length > 0 && (
+            <div className="mt-2 flex max-h-32 flex-col gap-1 overflow-y-auto border-t border-[#1e2a3f] pt-1.5">
+              {auditSteps.map((s, idx) => (
+                <div key={`${s.tool}-${idx}`} className="flex items-center gap-1.5 text-[10.5px]">
+                  <span className="shrink-0 rounded bg-[#1b2436] px-1 py-0.5 font-mono text-[9.5px] text-[#a5b4fc]">
+                    {s.tool}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate font-mono text-[#cfd4dc]" title={s.target}>
+                    {s.target}
+                  </span>
+                  <span className="shrink-0 text-[9.5px] text-[#7d8597]">{s.summary}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Results */}
       {!latestAudit ? (
         <div className="rounded-md border border-dashed border-[#262a35] p-4 text-center text-[11.5px] leading-relaxed text-[#737885]">
@@ -127,6 +158,26 @@ export function AuditPanel({
             <p className="mt-1.5 text-[11.5px] leading-relaxed text-[#b2b7c2]">
               {latestAudit.summary}
             </p>
+            {latestAudit.toolTrace && latestAudit.toolTrace.length > 0 && (
+              <details className="mt-2 rounded border border-[#202533] bg-[#101219] px-2 py-1 text-[10.5px] text-[#8b909a]">
+                <summary className="cursor-pointer select-none text-[#93c5fd] hover:text-white">
+                  已实查 {latestAudit.toolTrace.length} 处源码与 Diff（展开查看查证轨迹）
+                </summary>
+                <div className="mt-1.5 flex max-h-36 flex-col gap-1 overflow-y-auto border-t border-[#1d2230] pt-1.5">
+                  {latestAudit.toolTrace.map((t, idx) => (
+                    <div key={`${t.tool}-${idx}`} className="flex items-center gap-1.5">
+                      <span className="shrink-0 rounded bg-[#1b2130] px-1 py-0.5 font-mono text-[9.5px] text-[#a5b4fc]">
+                        {t.tool}
+                      </span>
+                      <span className="min-w-0 flex-1 truncate font-mono text-[#cfd4dc]" title={t.target}>
+                        {t.target}
+                      </span>
+                      <span className="shrink-0 text-[9.5px] text-[#737885]">{t.summary}</span>
+                    </div>
+                  ))}
+                </div>
+              </details>
+            )}
           </div>
 
           {/* Checklist */}

@@ -18,6 +18,7 @@ import type {
 
 interface TopBarProps {
   isDesktop: boolean;
+  hasTitleBarOverlay?: boolean;
   repoInput: string;
   onChangeRepoInput: (val: string) => void;
   activeRepoPath: string;
@@ -54,6 +55,7 @@ interface TopBarProps {
 
 export function TopBar({
   isDesktop,
+  hasTitleBarOverlay,
   repoInput,
   onChangeRepoInput,
   activeRepoPath,
@@ -128,7 +130,7 @@ export function TopBar({
   return (
     <header
       className={`desktop-drag relative z-40 flex h-11 shrink-0 items-center justify-between gap-3 border-b border-[#1d2028] bg-[#111216] px-3.5 ${
-        isDesktop ? 'pr-36' : ''
+        hasTitleBarOverlay ? 'pr-36' : ''
       }`}
     >
       {/* Left: Brand + Compact Project Switcher Pill + Diff Scope + Refresh */}

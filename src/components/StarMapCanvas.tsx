@@ -34,6 +34,13 @@ import {
   renderStarMapFrame,
   type ExpandedCircleHitbox,
 } from '../utils/starMapRenderer';
+import {
+  computeChargeStrength,
+  computeLinkDistance,
+  computeModuleSpacingMetrics,
+  createGroupEnclosingForce,
+  type ModuleSpacingMetrics,
+} from '../utils/starMapPhysics';
 import { StarMapContextMenu } from './StarMapContextMenu';
 import { StarMapHoverCard } from './StarMapHoverCard';
 
@@ -80,268 +87,6 @@ interface StarMapCanvasProps {
   onShowInFolder: (filePath: string) => void;
   onAskAboutNode: (question: string) => void;
   onOpenInLogicGraph?: (filePath: string, symbolName?: string) => void;
-}
-
-interface ModuleSpacingMetrics {
-  moduleEdgeCount: number;
-  edgeExcess: number;
-  moduleDegree: Map<string, number>;
-  densityDistBoost: number;
-  domainCharge: number;
-  subCircleCharge: number;
-  domainCollidePad: number;
-  outerSepExtra: number;
-  bubbleDistanceMax: number;
-  ringBoost: number;
-}
-
-function computeModuleSpacingMetrics(links: SimLink[]): ModuleSpacingMetrics {
-  const moduleLinks = links.filter(
-    (l) => l.kind === 'domain' || l.isModuleToModule || Boolean(l.crossBoundaryFromGroup)
-  );
-  const moduleEdgeCount = moduleLinks.length;
-  const totalModuleWeight = moduleLinks.reduce((s, l) => s + Math.max(1, l.weight || 1), 0);
-  const edgeExcess = Math.max(0, moduleEdgeCount - 6);
-  const weightExcess = Math.max(0, totalModuleWeight - 12);
-  const moduleDegree = new Map<string, number>();
-
-  for (const l of moduleLinks) {
-    const sid = typeof l.source === 'string' ? l.source : l.source.id;
-    const tid = typeof l.target === 'string' ? l.target : l.target.id;
-    moduleDegree.set(sid, (moduleDegree.get(sid) || 0) + 1);
-    moduleDegree.set(tid, (moduleDegree.get(tid) || 0) + 1);
-  }
-
-  return {
-    moduleEdgeCount,
-    edgeExcess,
-    moduleDegree,
-    densityDistBoost: Math.min(200, edgeExcess * 14 + weightExcess * 3),
-    domainCharge: -900 - Math.min(1100, edgeExcess * 90 + weightExcess * 18),
-    subCircleCharge: -460 - Math.min(340, edgeExcess * 24),
-    domainCollidePad: 26 + Math.min(48, edgeExcess * 4),
-    outerSepExtra: Math.min(84, edgeExcess * 6),
-    bubbleDistanceMax: Math.max(920, 920 + edgeExcess * 45),
-    ringBoost: Math.min(220, edgeExcess * 16),
-  };
-}
-
-function computeLinkDistance(
-  l: SimLink,
-  linkDistance: number,
-  spacing: ModuleSpacingMetrics
-): number {
-  const s = l.source as SimNode;
-  const t = l.target as SimNode;
-  if (s.kind === 'domain' || t.kind === 'domain' || s.kind === 'symgroup' || t.kind === 'symgroup') {
-    const pairDeg = (spacing.moduleDegree.get(s.id) || 0) + (spacing.moduleDegree.get(t.id) || 0);
-    const pairBoost = Math.min(90, Math.max(0, pairDeg - 4) * 14);
-    const weightBoost = Math.min(60, Math.max(0, (l.weight || 1) - 1) * 14);
-    const userScale = Math.max(0.75, Math.min(1.5, linkDistance / 105));
-    return (195 + spacing.densityDistBoost + pairBoost + weightBoost) * userScale;
-  }
-  if (s.expandedSubGroupId && s.expandedSubGroupId === t.expandedSubGroupId) {
-    return Math.min(68, linkDistance * 0.65);
-  }
-  if (s.expandedGroupId && s.expandedGroupId === t.expandedGroupId) {
-    return Math.min(76, linkDistance * 0.72);
-  }
-  if ((s.expandedGroupId || t.expandedGroupId) && s.expandedGroupId !== t.expandedGroupId) {
-    return linkDistance * 1.55 + Math.min(150, spacing.edgeExcess * 11);
-  }
-  return s.clusterId === t.clusterId ? linkDistance * 0.88 : linkDistance * 1.55;
-}
-
-function computeChargeStrength(
-  d: SimNode,
-  chargeStrength: number,
-  spacing: ModuleSpacingMetrics
-): number {
-  if (d.kind === 'domain' || d.kind === 'symgroup') {
-    return d.isSubCircle ? spacing.subCircleCharge : spacing.domainCharge;
-  }
-  return d.expandedGroupId ? Math.max(-175, chargeStrength * 0.36) : chargeStrength;
-}
-
-/**
- * Custom d3-force keeping expanded module elements softly gathered in concentric
- * radial rings inside their dashed enclosing circles (both inner sub-circles AND
- * outer domains) while pushing outside elements cleanly beyond the circle rim!
- */
-function createGroupEnclosingForce(nodes: SimNode[], outerSepExtra = 0) {
-  return (alpha: number) => {
-    const circles = computeExpandedCircleMetrics(nodes);
-    if (circles.length === 0) return;
-
-    const innerCircles = circles.filter((c) => c.isSubCircle);
-    const outerCircles = circles.filter((c) => !c.isSubCircle);
-
-    // 1. Apply tight proportional concentric layout + firm boundary containment spring
-    const applyCircleLayout = (c: (typeof circles)[number], pullStrength: number) => {
-      const directMembers = c.members.filter((m) => c.isSubCircle || !m.expandedSubGroupId);
-      const count = Math.max(1, directMembers.length);
-      const maxTargetR = c.isSubCircle
-        ? Math.min(132, 34 + Math.sqrt(count) * 23)
-        : Math.min(158, 40 + Math.sqrt(count) * 25);
-      const targetRingBase = maxTargetR * 0.48;
-      const targetRingOuter = maxTargetR * 0.84;
-
-      for (const m of directMembers) {
-        if (m.fx != null || m.fy != null) continue;
-        const dx = (m.x ?? 0) - c.cx;
-        const dy = (m.y ?? 0) - c.cy;
-        const dist = Math.hypot(dx, dy) || 0.01;
-
-        if (dist > maxTargetR) {
-          const pull = (maxTargetR - dist) * 0.28 * alpha;
-          m.vx = (m.vx || 0) + (dx / dist) * pull;
-          m.vy = (m.vy || 0) + (dy / dist) * pull;
-        } else if (typeof m.internalRank === 'number') {
-          const desiredR =
-            m.internalRank === 0
-              ? 0
-              : m.internalRank === 1
-                ? targetRingBase
-                : targetRingOuter;
-          const radialDiff = desiredR - dist;
-          const kRadial = (m.internalRank === 0 ? 0.14 : 0.075) * alpha;
-          m.vx = (m.vx || 0) + (dx / dist) * radialDiff * kRadial;
-          m.vy = (m.vy || 0) + (dy / dist) * radialDiff * kRadial;
-        } else {
-          m.vx = (m.vx || 0) - dx * pullStrength * alpha;
-          m.vy = (m.vy || 0) - dy * pullStrength * alpha;
-        }
-      }
-
-      // Gently tether nested inner sub-circles inside their parent outer circle
-      if (!c.isSubCircle) {
-        const childSubs = innerCircles.filter((ic) => ic.parentGroupId === c.groupId);
-        const outerSubLimit = maxTargetR * 1.15;
-        for (const ic of childSubs) {
-          const dx = ic.cx - c.cx;
-          const dy = ic.cy - c.cy;
-          const dist = Math.hypot(dx, dy) || 0.01;
-          if (dist > outerSubLimit) {
-            const pull = (outerSubLimit - dist) * 0.045 * alpha;
-            for (const m of ic.members) {
-              if (m.fx == null) m.vx = (m.vx || 0) + (dx / dist) * pull;
-              if (m.fy == null) m.vy = (m.vy || 0) + (dy / dist) * pull;
-            }
-          }
-        }
-      }
-    };
-
-    for (const ic of innerCircles) applyCircleLayout(ic, 0.055);
-    for (const oc of outerCircles) applyCircleLayout(oc, 0.055);
-
-    // 2. Keep sibling inner sub-circles separated inside the same outer domain
-    for (let i = 0; i < innerCircles.length; i++) {
-      for (let j = i + 1; j < innerCircles.length; j++) {
-        const a = innerCircles[i];
-        const b = innerCircles[j];
-        if (a.parentGroupId !== b.parentGroupId) continue;
-        const dx = b.cx - a.cx;
-        const dy = b.cy - a.cy;
-        const dist = Math.hypot(dx, dy) || 0.01;
-        const minDist = a.radius + b.radius + 24;
-        if (dist < minDist) {
-          const push = (minDist - dist) * 0.24 * alpha;
-          const nx = dx / dist;
-          const ny = dy / dist;
-          for (const m of a.members) {
-            if (m.fx == null) m.vx = (m.vx || 0) - nx * push;
-            if (m.fy == null) m.vy = (m.vy || 0) - ny * push;
-          }
-          for (const m of b.members) {
-            if (m.fx == null) m.vx = (m.vx || 0) + nx * push;
-            if (m.fy == null) m.vy = (m.vy || 0) + ny * push;
-          }
-        }
-      }
-    }
-
-    // 2b. Strictly keep non-member nodes outside expanded inner sub-circles
-    for (const ic of innerCircles) {
-      for (const other of nodes) {
-        if (other.expandedSubGroupId === ic.groupId) continue;
-        const ox = other.x ?? 0;
-        const oy = other.y ?? 0;
-        const dx = ox - ic.cx;
-        const dy = oy - ic.cy;
-        const dist = Math.hypot(dx, dy) || 0.01;
-        const minDist = ic.radius + other.radius + 24;
-        if (dist < minDist) {
-          const overlap = minDist - dist;
-          const nx = dx / dist;
-          const ny = dy / dist;
-          if (other.fx == null && other.fy == null) {
-            other.vx = (other.vx || 0) + nx * overlap * 0.36 * alpha;
-            other.vy = (other.vy || 0) + ny * overlap * 0.36 * alpha;
-          }
-          const groupNudge = (overlap * 0.07 * alpha) / Math.sqrt(ic.members.length);
-          for (const m of ic.members) {
-            if (m.fx != null || m.fy != null) continue;
-            m.vx = (m.vx || 0) - nx * groupNudge;
-            m.vy = (m.vy || 0) - ny * groupNudge;
-          }
-        }
-      }
-    }
-
-    // 3. Push every outside node cleanly outside each expanded outer dashed circle
-    for (const c of outerCircles) {
-      for (const other of nodes) {
-        if (other.expandedGroupId === c.groupId) continue;
-        const ox = other.x ?? 0;
-        const oy = other.y ?? 0;
-        const dx = ox - c.cx;
-        const dy = oy - c.cy;
-        const dist = Math.hypot(dx, dy) || 0.01;
-        const minDist = c.radius + other.radius + 32 + Math.round(outerSepExtra * 0.65);
-        if (dist < minDist) {
-          const overlap = minDist - dist;
-          const nx = dx / dist;
-          const ny = dy / dist;
-          if (other.fx == null && other.fy == null) {
-            other.vx = (other.vx || 0) + nx * overlap * 0.38 * alpha;
-            other.vy = (other.vy || 0) + ny * overlap * 0.38 * alpha;
-          }
-          const groupNudge = (overlap * 0.06 * alpha) / Math.sqrt(c.members.length);
-          for (const m of c.members) {
-            if (m.fx != null || m.fy != null) continue;
-            m.vx = (m.vx || 0) - nx * groupNudge;
-            m.vy = (m.vy || 0) - ny * groupNudge;
-          }
-        }
-      }
-    }
-
-    // 4. Keep multiple expanded outer dashed circles cleanly separated from each other
-    for (let i = 0; i < outerCircles.length; i++) {
-      for (let j = i + 1; j < outerCircles.length; j++) {
-        const a = outerCircles[i];
-        const b = outerCircles[j];
-        const dx = b.cx - a.cx;
-        const dy = b.cy - a.cy;
-        const dist = Math.hypot(dx, dy) || 0.01;
-        const minDist = a.radius + b.radius + 44 + outerSepExtra;
-        if (dist < minDist) {
-          const push = (minDist - dist) * 0.22 * alpha;
-          const nx = dx / dist;
-          const ny = dy / dist;
-          for (const m of a.members) {
-            if (m.fx == null) m.vx = (m.vx || 0) - nx * push;
-            if (m.fy == null) m.vy = (m.vy || 0) - ny * push;
-          }
-          for (const m of b.members) {
-            if (m.fx == null) m.vx = (m.vx || 0) + nx * push;
-            if (m.fy == null) m.vy = (m.vy || 0) + ny * push;
-          }
-        }
-      }
-    }
-  };
 }
 
 export const StarMapCanvas = forwardRef<StarMapHandle, StarMapCanvasProps>(function StarMapCanvas(
@@ -484,7 +229,7 @@ export const StarMapCanvas = forwardRef<StarMapHandle, StarMapCanvasProps>(funct
     const padY = 90;
     const gw = Math.max(160, maxX - minX + padLeft + padRight);
     const gh = Math.max(160, maxY - minY + padY * 2);
-    const k = Math.min(1.2, Math.max(0.22, Math.min(rect.width / gw, rect.height / gh)));
+    const k = Math.min(1.2, Math.max(0.08, Math.min(rect.width / gw, rect.height / gh)));
     const cx = (minX - padLeft + (maxX + padRight)) / 2;
     const cy = (minY + maxY) / 2;
     camRef.current = { x: rect.width / 2 - cx * k, y: rect.height / 2 - cy * k, k };
@@ -521,7 +266,7 @@ export const StarMapCanvas = forwardRef<StarMapHandle, StarMapCanvasProps>(funct
       const cx = rect.width / 2;
       const cy = rect.height / 2;
       const cam = camRef.current;
-      const nextK = Math.min(3.2, Math.max(0.2, cam.k * factor));
+      const nextK = Math.min(3.2, Math.max(0.08, cam.k * factor));
       const scale = nextK / cam.k;
       camRef.current = { x: cx - (cx - cam.x) * scale, y: cy - (cy - cam.y) * scale, k: nextK };
     },
@@ -535,8 +280,10 @@ export const StarMapCanvas = forwardRef<StarMapHandle, StarMapCanvasProps>(funct
         n.vy = 0;
       }
       const uniqueClusters = Array.from(new Set(nodes.map((n) => n.clusterId)));
-      const ringR =
-        Math.max(185, uniqueClusters.length * 46) + spacingRef.current.ringBoost;
+      const ringR = Math.min(
+        720,
+        Math.max(185, uniqueClusters.length * 46) + spacingRef.current.ringBoost
+      );
       const nextAnchor = new Map<string, { x: number; y: number }>();
       uniqueClusters.forEach((cid, i) => {
         const angle = (2 * Math.PI * i) / Math.max(1, uniqueClusters.length) - Math.PI / 2;
@@ -585,7 +332,7 @@ export const StarMapCanvas = forwardRef<StarMapHandle, StarMapCanvasProps>(funct
     const uniqueClusters = Array.from(new Set(initialNodes.map((n) => n.clusterId)));
     const clusterAnchor = new Map<string, { x: number; y: number }>();
     const hasBubbles = initialNodes.some((n) => n.kind === 'domain' || n.kind === 'symgroup');
-    const ringR = Math.max(185, uniqueClusters.length * 46) + spacing.ringBoost;
+    const ringR = Math.min(720, Math.max(185, uniqueClusters.length * 46) + spacing.ringBoost);
 
     uniqueClusters.forEach((cid, i) => {
       const remembered = prevCache.get(cid);
@@ -1100,7 +847,7 @@ export const StarMapCanvas = forwardRef<StarMapHandle, StarMapCanvasProps>(funct
     e.preventDefault();
     const { sx, sy } = getWorldPos(e.clientX, e.clientY);
     const cam = camRef.current;
-    const nextK = Math.min(3.5, Math.max(0.18, cam.k * (e.deltaY < 0 ? 1.12 : 0.89)));
+    const nextK = Math.min(3.5, Math.max(0.08, cam.k * (e.deltaY < 0 ? 1.12 : 0.89)));
     const ratio = nextK / cam.k;
     camRef.current = { x: sx - (sx - cam.x) * ratio, y: sy - (sy - cam.y) * ratio, k: nextK };
   };

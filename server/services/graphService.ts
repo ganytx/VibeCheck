@@ -1,4 +1,3 @@
-import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type {
@@ -9,7 +8,6 @@ import type {
   GitDiffSummary,
   HealthDelta,
   ProjectGraph,
-  SupportedLanguage,
   SymbolNode,
 } from '../../shared/types.js';
 import { analyzeJsTsFile, type RawFileAnalysis } from '../analyzers/jsAnalyzer.js';
@@ -25,18 +23,22 @@ import {
 } from '../analyzers/scoring.js';
 import {
   analyzeUniversalFile,
-  detectUniversalLanguage,
   isNonCodeFile,
 } from '../analyzers/universalAnalyzer.js';
 import { buildFunctionalDomains, buildSymbolGroups } from './domainService.js';
 import { buildStaticLayersAndFlows } from './logicFlowService.js';
 import {
   getDiffDetails,
-  getFileAtRef,
   getRepoMeta,
   isGitRepo,
   type RawGitDiffResult,
 } from './gitService.js';
+import {
+  detectLanguage,
+  fetchBaseRawFiles,
+  runPythonAstBatch,
+  scanSourceFiles,
+} from './repoScanner.js';
 import {
   addRecentRepo,
   hashContent,
@@ -47,163 +49,7 @@ import {
 
 const STATIC_ANALYZER_VERSION = 6;
 
-const IGNORE_DIRS = new Set([
-  '.git',
-  'node_modules',
-  '__pycache__',
-  '.venv',
-  'venv',
-  'env',
-  '.mypy_cache',
-  '.pytest_cache',
-  '.ruff_cache',
-  'dist',
-  'dist-server',
-  'release',
-  'build',
-  'target',
-  'bin',
-  'obj',
-  'out',
-  '.next',
-  '.nuxt',
-  '.idea',
-  '.vscode',
-  '.vibecheck-data',
-  'demo-repo',
-  'coverage',
-  'htmlcov',
-  '.tox',
-  'site-packages',
-  'vendor',
-  'Library',
-  'Temp',
-  'Intermediate',
-  'Saved',
-  'DerivedDataCache',
-]);
-
-function detectLanguage(filePath: string): SupportedLanguage {
-  return detectUniversalLanguage(filePath) || 'other';
-}
-
-async function isLikelyTextFile(absPath: string): Promise<boolean> {
-  try {
-    const st = await fs.stat(absPath);
-    if (st.size > 512 * 1024) return false; // skip huge generated/data blobs > 512KB
-    if (st.size === 0) return true;
-    const fh = await fs.open(absPath, 'r');
-    try {
-      const sampleLen = Math.min(512, st.size);
-      const buf = Buffer.alloc(sampleLen);
-      await fh.read(buf, 0, sampleLen, 0);
-      for (let i = 0; i < sampleLen; i++) {
-        if (buf[i] === 0) return false; // null byte -> binary file
-      }
-      return true;
-    } finally {
-      await fh.close();
-    }
-  } catch {
-    return false;
-  }
-}
-
-async function scanSourceFiles(repoPath: string): Promise<string[]> {
-  const collected: string[] = [];
-  const MAX_FILES = 320;
-
-  async function walk(currentAbs: string, relPrefix: string) {
-    if (collected.length >= MAX_FILES) return;
-    let entries;
-    try {
-      entries = await fs.readdir(currentAbs, { withFileTypes: true });
-    } catch {
-      return;
-    }
-
-    for (const entry of entries) {
-      if (collected.length >= MAX_FILES) break;
-      if (entry.name.startsWith('.') && entry.isDirectory()) continue;
-      if (entry.isDirectory()) {
-        if (IGNORE_DIRS.has(entry.name)) continue;
-        const nextRel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
-        await walk(path.join(currentAbs, entry.name), nextRel);
-      } else if (entry.isFile()) {
-        const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
-        const normRel = rel.replace(/\\/g, '/');
-        const lang = detectUniversalLanguage(normRel);
-        if (!lang) continue;
-        if (lang === 'other' && !(await isLikelyTextFile(path.join(currentAbs, entry.name)))) {
-          continue;
-        }
-        collected.push(normRel);
-      }
-    }
-  }
-
-  await walk(repoPath, '');
-  return collected.sort();
-}
-
-/**
- * Invoke server/analyzers/python_ast.py in batch via stdin/stdout.
- */
-export async function runPythonAstBatch(
-  repoPath: string,
-  files: string[],
-  inlineFiles: Record<string, string> = {}
-): Promise<Map<string, RawFileAnalysis>> {
-  const map = new Map<string, RawFileAnalysis>();
-  if (files.length === 0 && Object.keys(inlineFiles).length === 0) return map;
-
-  const scriptPath = path.resolve(
-    process.env.VIBECHECK_RESOURCES_DIR || process.cwd(),
-    'server',
-    'analyzers',
-    'python_ast.py'
-  );
-  const payload = JSON.stringify({ root: repoPath, files, inlineFiles });
-
-  const stdout = await new Promise<string>((resolve, reject) => {
-    const proc = spawn('python', [scriptPath], {
-      windowsHide: true,
-      env: {
-        ...process.env,
-        PYTHONUTF8: '1',
-        PYTHONIOENCODING: 'utf-8',
-      },
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
-
-    let out = '';
-    let err = '';
-    proc.stdout.on('data', (chunk: Buffer) => {
-      out += chunk.toString('utf8');
-    });
-    proc.stderr.on('data', (chunk: Buffer) => {
-      err += chunk.toString('utf8');
-    });
-    proc.on('error', (e) => reject(e));
-    proc.on('close', (code) => {
-      if (code !== 0) {
-        reject(new Error(`python_ast.py exited with code ${code}: ${err}`));
-      } else {
-        resolve(out);
-      }
-    });
-    proc.stdin.write(payload);
-    proc.stdin.end();
-  });
-
-  const parsed = JSON.parse(stdout) as { results: Array<RawFileAnalysis & { error?: string }> };
-  for (const item of parsed.results) {
-    if (!item.error) {
-      map.set(item.filePath, item);
-    }
-  }
-  return map;
-}
+export { runPythonAstBatch };
 
 function buildDefaultSummary(filePath: string, raw: RawFileAnalysis): string {
   if (raw.summary && raw.summary.trim()) return raw.summary.trim();
@@ -309,10 +155,17 @@ function assembleGraphFromRaw(
     fanInCount.set(e.target, (fanInCount.get(e.target) || 0) + 1);
   }
 
-  // 2. Detect circular dependencies via Tarjan SCC
+  // 2. Detect circular dependencies via Tarjan SCC (executable code only — manifests/configs like package.json don't create import cycles)
+  const isCycleEligible = (id: string) => {
+    const lang = detectLanguage(id);
+    return !isNonCodeFile(id) && lang !== 'config' && lang !== 'other';
+  };
+  const codeOnlyEdges = combinedRawEdges.filter(
+    (e) => isCycleEligible(e.source) && isCycleEligible(e.target)
+  );
   const { chains, nodesInCycles, cycleEdgeIds } = findCircularDependencies(
-    activeFileIds,
-    combinedRawEdges
+    activeFileIds.filter(isCycleEligible),
+    codeOnlyEdges
   );
 
   // 3. Build DependencyEdges with diff status & semantic labels
@@ -676,45 +529,14 @@ export async function analyzeRepository(opts: AnalyzeRepoOptions): Promise<{
       rawDiff.deletedFiles.length > 0;
 
     if (hasChanges && meta.hasCommits) {
-      const baseRawMap = new Map<string, RawFileAnalysis>();
-      for (const [fpath, raw] of currentRawMap.entries()) {
-        const st = fileDiffStatuses.get(fpath);
-        if (!st || st.status === 'unchanged') {
-          baseRawMap.set(fpath, raw);
-        }
-      }
-
-      const filesNeedingBase = [...rawDiff.modifiedFiles, ...rawDiff.deletedFiles].filter((f) =>
-        Boolean(detectUniversalLanguage(f))
-      );
-
-      const basePyInline: Record<string, string> = {};
-      for (const fpath of filesNeedingBase) {
-        const baseSrc = await getFileAtRef(repoPath, rawDiff.baseRef, fpath);
-        if (baseSrc === null) continue;
-        const lang = detectLanguage(fpath);
-        if (lang === 'python') {
-          basePyInline[fpath] = baseSrc;
-        } else {
-          const parsed =
-            lang === 'typescript' || lang === 'javascript'
-              ? analyzeJsTsFile(fpath, baseSrc)
-              : analyzeUniversalFile(fpath, baseSrc, lang);
-          baseRawMap.set(fpath, parsed);
-          if (fileDiffStatuses.get(fpath)?.status === 'deleted') {
-            deletedRawMap.set(fpath, parsed);
-          }
-        }
-      }
-
-      if (Object.keys(basePyInline).length > 0) {
-        const parsedBasePy = await runPythonAstBatch(repoPath, [], basePyInline);
-        for (const [fpath, raw] of parsedBasePy.entries()) {
-          baseRawMap.set(fpath, raw);
-          if (fileDiffStatuses.get(fpath)?.status === 'deleted') {
-            deletedRawMap.set(fpath, raw);
-          }
-        }
+      const { baseRawMap, deletedRawMap: fetchedDeleted } = await fetchBaseRawFiles({
+        repoPath,
+        rawDiff,
+        currentRawMap,
+        fileDiffStatuses,
+      });
+      for (const [k, v] of fetchedDeleted.entries()) {
+        deletedRawMap.set(k, v);
       }
 
       for (const fpath of rawDiff.modifiedFiles) {

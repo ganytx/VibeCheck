@@ -291,6 +291,12 @@ export interface AgentAskRequest {
   history?: Array<{ role: 'user' | 'assistant'; content: string }>;
 }
 
+export interface AgentToolTrace {
+  tool: string;
+  target: string;
+  summary: string;
+}
+
 export interface AgentAskResponse {
   answer: string;
   mode: 'llm' | 'static';
@@ -300,6 +306,7 @@ export interface AgentAskResponse {
     reason: string;
   }>;
   referencedDomainIds: string[];
+  toolTrace?: AgentToolTrace[];
 }
 
 export interface DiffFileChangeItem {
@@ -419,6 +426,7 @@ export interface AuditReport {
   };
   correctionPrompt: string;
   externalReviewPrompt?: string;
+  toolTrace?: AgentToolTrace[];
 }
 
 export interface LLMConfig {
