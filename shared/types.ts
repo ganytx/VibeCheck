@@ -439,3 +439,57 @@ export interface GitCommitInfo {
   author: string;
   date: string;
 }
+
+export type CfgNodeKind =
+  | 'entry'
+  | 'step'
+  | 'branch'
+  | 'loop'
+  | 'try'
+  | 'catch'
+  | 'call'
+  | 'return'
+  | 'throw'
+  | 'merge';
+
+export interface CfgNode {
+  id: string;
+  kind: CfgNodeKind;
+  label: string;
+  code?: string;
+  line: number;
+  endLine?: number;
+  calleeName?: string;
+}
+
+export interface CfgEdge {
+  id: string;
+  source: string;
+  target: string;
+  label?: string;
+  kind: 'normal' | 'true' | 'false' | 'loop_body' | 'loop_back' | 'loop_exit' | 'exception';
+}
+
+export interface FunctionLogicFlow {
+  id: string;
+  filePath: string;
+  name: string;
+  qualifiedName: string;
+  startLine: number;
+  endLine: number;
+  summary: string;
+  branchCount: number;
+  loopCount: number;
+  nodes: CfgNode[];
+  edges: CfgEdge[];
+  source: 'static' | 'agent';
+}
+
+export interface FileLogicGraph {
+  filePath: string;
+  fileName: string;
+  language: SupportedLanguage;
+  contentHash: string;
+  functions: FunctionLogicFlow[];
+  functionCalls: Array<{ source: string; target: string; label?: string }>;
+}

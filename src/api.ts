@@ -4,6 +4,7 @@ import type {
   AuditReport,
   DiffHistoryEntry,
   DiffMode,
+  FileLogicGraph,
   FileNode,
   GitCommitInfo,
   LLMConfig,
@@ -36,6 +37,7 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 export interface ConfigResponse {
   llm: LLMConfig;
   recentRepos: string[];
+  dataDir?: string;
 }
 
 export interface AnalyzeResponse {
@@ -67,6 +69,11 @@ export const api = {
     request<{ ok: boolean; reply: string }>('/api/config/test', {
       method: 'POST',
       body: JSON.stringify(llm),
+    }),
+
+  openDataDir: () =>
+    request<{ ok: boolean; dataDir: string }>('/api/system/open-data-dir', {
+      method: 'POST',
     }),
 
   analyzeRepo: (params: {
@@ -120,6 +127,18 @@ export const api = {
         body: JSON.stringify(params),
       }
     ),
+
+  getFileLogic: (repoPath: string, filePath: string) =>
+    request<{ fileLogic: FileLogicGraph }>('/api/repo/file-logic', {
+      method: 'POST',
+      body: JSON.stringify({ repoPath, filePath }),
+    }),
+
+  translateFileLogic: (repoPath: string, filePath: string, functionId?: string) =>
+    request<{ fileLogic: FileLogicGraph }>('/api/repo/file-logic-ai', {
+      method: 'POST',
+      body: JSON.stringify({ repoPath, filePath, functionId }),
+    }),
 
   getFullFile: (repoPath: string, filePath: string) =>
     request<{ content: string; absPath: string }>('/api/repo/file-full', {

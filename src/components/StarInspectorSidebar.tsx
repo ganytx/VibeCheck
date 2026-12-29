@@ -33,8 +33,6 @@ interface StarInspectorSidebarProps {
   onChangeColorMode: (mode: StarColorMode) => void;
   diffOnly: boolean;
   onChangeDiffOnly: (val: boolean) => void;
-  hideHubEdges: boolean;
-  onChangeHideHubEdges: (val: boolean) => void;
   clusterIds: string[];
   selectedClusterId: string | null;
   onToggleCluster: (clusterId: string | null) => void;
@@ -55,6 +53,7 @@ interface StarInspectorSidebarProps {
   onFocusFile: (fileId: string) => void;
   onQuickEdit: (filePath: string, line: number, label?: string) => void;
   onOpenExternalEditor: (filePath: string, line: number) => void;
+  onOpenInLogicGraph?: (filePath: string, symbolName?: string) => void;
 }
 
 function SelectedDomainCard({
@@ -208,6 +207,7 @@ function SelectedNodeCard({
   onFocusFile,
   onQuickEdit,
   onOpenExternalEditor,
+  onOpenInLogicGraph,
 }: {
   activeRepoPath: string;
   drillFile: FileNode | null;
@@ -220,6 +220,7 @@ function SelectedNodeCard({
   onFocusFile: (fileId: string) => void;
   onQuickEdit: (filePath: string, line: number, label?: string) => void;
   onOpenExternalEditor: (filePath: string, line: number) => void;
+  onOpenInLogicGraph?: (filePath: string, symbolName?: string) => void;
 }) {
   const [showCode, setShowCode] = useState(false);
   const [codeSnippet, setCodeSnippet] = useState('');
@@ -344,9 +345,29 @@ function SelectedNodeCard({
                 ) : (
                   <Sparkles className="h-3 w-3" />
                 )}
-                AI 详细解读
+                {selectedFile.detailSource === 'agent' ? 'AI 重展开内部' : 'AI 展开内部'}
               </button>
             </div>
+
+            {onOpenInLogicGraph && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenInLogicGraph(
+                    selectedFile.id,
+                    selectedSymbol?.kind === 'function' ||
+                      selectedSymbol?.kind === 'method' ||
+                      selectedSymbol?.kind === 'async_function' ||
+                      selectedSymbol?.kind === 'async_method'
+                      ? selectedSymbol.name
+                      : undefined
+                  )
+                }
+                className="mt-1.5 flex w-full items-center justify-center gap-1 rounded border border-[#2c2845] bg-[#181628] py-1 text-[11px] font-medium text-[#c4b5fd] hover:border-[#7c3aed] hover:text-white cursor-pointer"
+              >
+                在逻辑图中查看控制流 (if/for)
+              </button>
+            )}
 
             <div className="mt-1.5 flex gap-1.5">
               <button
@@ -458,8 +479,6 @@ export function StarInspectorSidebar({
   onChangeColorMode,
   diffOnly,
   onChangeDiffOnly,
-  hideHubEdges,
-  onChangeHideHubEdges,
   clusterIds,
   selectedClusterId,
   onToggleCluster,
@@ -480,7 +499,10 @@ export function StarInspectorSidebar({
   onFocusFile,
   onQuickEdit,
   onOpenExternalEditor,
+  onOpenInLogicGraph,
 }: StarInspectorSidebarProps) {
+  const [dirFilterOpen, setDirFilterOpen] = useState(false);
+
   if (!graph) {
     return (
       <div className="flex h-full flex-col gap-4 overflow-y-auto p-3.5 text-xs">
@@ -489,63 +511,43 @@ export function StarInspectorSidebar({
     );
   }
 
+  const edgeCount = graph.edges.filter((e) => e.diffStatus !== 'deleted').length;
+  const cycleCount = graph.health.circularChains.length;
+  const hasSelection = Boolean(selectedDomain || selectedSymbolGroup || selectedFile);
+
   return (
-    <div className="flex h-full flex-col gap-4 overflow-y-auto p-3.5 text-xs">
-      {/* Project Header & Key Counts */}
+    <div className="flex h-full flex-col gap-3 overflow-y-auto p-3.5 text-xs">
+      {/* Compact Project Header + Inline Stat Strip */}
       <div>
-        <div className="flex items-baseline justify-between">
-          <span className="truncate font-semibold text-[#f1f3f7]">{graph.repoName}</span>
-          <span className="font-mono text-[10.5px] text-[#737885]">
+        <div className="flex items-center justify-between gap-2">
+          <span className="truncate text-[13px] font-semibold text-[#f1f3f7]">
+            {graph.repoName}
+          </span>
+          <span className="shrink-0 rounded bg-[#181b23] px-1.5 py-0.5 font-mono text-[10px] text-[#8b95a7]">
             {graph.diff?.branch || 'local'}
           </span>
         </div>
-        <div className="mt-2.5 grid grid-cols-4 gap-1.5 text-center">
-          <div className="rounded border border-[#1f222b] bg-[#15171d] py-1.5">
-            <div className="font-mono text-sm font-semibold tabular-nums text-[#e6e8ec]">
-              {graph.health.totalFiles}
-            </div>
-            <div className="text-[10px] text-[#737885]">节点</div>
-          </div>
-          <div className="rounded border border-[#1f222b] bg-[#15171d] py-1.5">
-            <div className="font-mono text-sm font-semibold tabular-nums text-[#e6e8ec]">
-              {graph.edges.filter((e) => e.diffStatus !== 'deleted').length}
-            </div>
-            <div className="text-[10px] text-[#737885]">连线</div>
-          </div>
-          <div className="rounded border border-[#1f222b] bg-[#15171d] py-1.5">
-            <div
-              className={`font-mono text-sm font-semibold tabular-nums ${
-                changedCount > 0 ? 'text-[#e09145]' : 'text-[#8b909a]'
-              }`}
-            >
-              {changedCount}
-            </div>
-            <div className="text-[10px] text-[#737885]">改动</div>
-          </div>
-          <div className="rounded border border-[#1f222b] bg-[#15171d] py-1.5">
-            <div
-              className={`font-mono text-sm font-semibold tabular-nums ${
-                graph.health.circularChains.length > 0 ? 'text-[#d65c5c]' : 'text-[#5ab885]'
-              }`}
-            >
-              {graph.health.circularChains.length}
-            </div>
-            <div className="text-[10px] text-[#737885]">循环</div>
-          </div>
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[10.5px] text-[#8b909a]">
+          <span>{graph.health.totalFiles} 文件</span>
+          <span className="text-[#363b47]">·</span>
+          <span>{edgeCount} 边</span>
+          {changedCount > 0 && (
+            <>
+              <span className="text-[#363b47]">·</span>
+              <span className="text-[#e09145]">{changedCount} 改动</span>
+            </>
+          )}
+          {cycleCount > 0 && (
+            <>
+              <span className="text-[#363b47]">·</span>
+              <span className="text-[#e06c6c]">{cycleCount} 循环</span>
+            </>
+          )}
         </div>
       </div>
 
-      {workspaceView === 'flow' && graph.architectureSummary && (
-        <div className="rounded-md border border-[#1f222b] bg-[#15171d] p-2.5 text-[11.5px] leading-relaxed text-[#cfd4dc]">
-          <div className="mb-1 text-[10.5px] font-medium uppercase tracking-wider text-[#737885]">
-            架构概览
-          </div>
-          {graph.architectureSummary}
-        </div>
-      )}
-
       {workspaceView === 'map' && (
-        <>
+        <div className="flex flex-col gap-2">
           {/* Search */}
           <div className="relative">
             <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-[#5c6270]" />
@@ -553,7 +555,7 @@ export function StarInspectorSidebar({
               type="text"
               value={searchQuery}
               onChange={(e) => onChangeSearchQuery(e.target.value)}
-              placeholder="搜索节点、目录或职责..."
+              placeholder="搜索文件、函数或职责..."
               className="h-7.5 w-full rounded-md border border-[#23262f] bg-[#0a0b0e] pl-8 pr-7 text-xs text-[#e6e8ec] placeholder:text-[#555a66] focus:border-[#3b82f6] focus:outline-none"
             />
             {searchQuery && (
@@ -567,26 +569,14 @@ export function StarInspectorSidebar({
             )}
           </div>
 
-          {/* Color Overlay Mode + Compact Display Filters */}
-          <div>
-            <div className="mb-1.5 flex items-center justify-between text-[11px] text-[#737885]">
-              <span className="font-medium uppercase tracking-wider">视角着色</span>
-              <label className="inline-flex items-center gap-1.5 text-[11px] text-[#9ba1ad] cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={diffOnly}
-                  onChange={(e) => onChangeDiffOnly(e.target.checked)}
-                  className="h-3 w-3 accent-[#3b82f6]"
-                />
-                仅看改动
-              </label>
-            </div>
-            <div className="grid grid-cols-3 gap-1 rounded-md border border-[#22252e] bg-[#0c0d11] p-0.5 text-[11px]">
+          {/* Compact Color Overlay Row + inline Diff-only pill */}
+          <div className="flex items-center gap-1.5">
+            <div className="grid flex-1 grid-cols-3 gap-0.5 rounded-md border border-[#22252e] bg-[#0c0d11] p-0.5 text-[11px]">
               {(
                 [
-                  ['cluster', '模块星团'],
-                  ['diff', '本轮 Diff'],
-                  ['shishan', '史山热力'],
+                  ['cluster', '模块'],
+                  ['diff', 'Diff'],
+                  ['shishan', '史山'],
                 ] as const
               ).map(([m, label]) => (
                 <button
@@ -603,65 +593,23 @@ export function StarInspectorSidebar({
                 </button>
               ))}
             </div>
-            <label className="mt-2 flex items-center gap-1.5 text-[11px] text-[#9ba1ad] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={hideHubEdges}
-                onChange={(e) => onChangeHideHubEdges(e.target.checked)}
-                className="h-3 w-3 accent-[#3b82f6]"
-              />
-              弱化高频共享连线（如共享类型，悬停仍显示）
-            </label>
+            <button
+              type="button"
+              onClick={() => onChangeDiffOnly(!diffOnly)}
+              className={`h-[29px] shrink-0 rounded-md border px-2 text-[11px] font-medium transition cursor-pointer ${
+                diffOnly
+                  ? 'border-[#e09145]/60 bg-[#2d2013] text-[#f5b673]'
+                  : 'border-[#22252e] bg-[#14161d] text-[#8b909a] hover:text-[#e6e8ec]'
+              }`}
+              title="仅显示本轮 Git Diff 变动文件"
+            >
+              仅改
+            </button>
           </div>
-
-          {/* Cluster Dots Selector */}
-          {!drillFile && graph.clusters.length > 0 && (
-            <div className="border-t border-[#1f222b] pt-3">
-              <div className="mb-2 flex items-center justify-between">
-                <span className="text-[11px] font-medium uppercase tracking-wider text-[#737885]">
-                  模块星团 ({graph.clusters.length})
-                </span>
-                {selectedClusterId && (
-                  <button
-                    type="button"
-                    onClick={() => onToggleCluster(null)}
-                    className="text-[10.5px] text-[#60a5fa] hover:underline cursor-pointer"
-                  >
-                    重置
-                  </button>
-                )}
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {graph.clusters.map((c) => {
-                  const dotColor = getClusterColor(c.id, clusterIds);
-                  const active = selectedClusterId === c.id;
-                  return (
-                    <button
-                      key={c.id}
-                      type="button"
-                      onClick={() => onToggleCluster(active ? null : c.id)}
-                      className={`inline-flex items-center gap-1.5 rounded border px-2 py-1 text-[11px] transition cursor-pointer ${
-                        active
-                          ? 'border-[#3b82f6] bg-[#182030] text-white'
-                          : 'border-[#22252e] bg-[#15171d] text-[#b2b7c2] hover:border-[#343948] hover:text-white'
-                      }`}
-                    >
-                      <span
-                        className="h-2 w-2 shrink-0 rounded-full"
-                        style={{ backgroundColor: dotColor }}
-                      />
-                      <span className="max-w-[120px] truncate">{c.name}</span>
-                      <span className="font-mono text-[10px] text-[#737885]">{c.fileIds.length}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-        </>
+        </div>
       )}
 
-      {/* Selected Functional Domain Inspector */}
+      {/* HERO INSPECTOR IMMEDIATELY AT TOP (zero scrolling to find AI 展开内部!) */}
       {selectedDomain && (
         <SelectedDomainCard
           domain={selectedDomain}
@@ -672,7 +620,6 @@ export function StarInspectorSidebar({
         />
       )}
 
-      {/* Selected Internal Symbol Group Inspector */}
       {selectedSymbolGroup && drillFile && (
         <SelectedSymbolGroupCard
           group={selectedSymbolGroup}
@@ -682,7 +629,6 @@ export function StarInspectorSidebar({
         />
       )}
 
-      {/* Selected File / Symbol Inspector */}
       {selectedFile && !selectedSymbolGroup && (
         <SelectedNodeCard
           activeRepoPath={activeRepoPath}
@@ -696,7 +642,102 @@ export function StarInspectorSidebar({
           onFocusFile={onFocusFile}
           onQuickEdit={onQuickEdit}
           onOpenExternalEditor={onOpenExternalEditor}
+          onOpenInLogicGraph={onOpenInLogicGraph}
         />
+      )}
+
+      {/* Idle State: Architecture Summary + Functional Domain Quick Jump List */}
+      {!hasSelection && (
+        <>
+          {graph.architectureSummary && (
+            <div className="rounded-md border border-[#1f222b] bg-[#15171d] p-2.5 text-[11.5px] leading-relaxed text-[#cfd4dc]">
+              <div className="mb-1 text-[10.5px] font-medium text-[#7d8597]">架构概览</div>
+              {graph.architectureSummary}
+            </div>
+          )}
+
+          {graph.domains.length > 0 && (
+            <div className="border-t border-[#1f222b] pt-2.5">
+              <div className="mb-1.5 text-[10.5px] font-medium text-[#7d8597]">
+                功能模块 ({graph.domains.length})
+              </div>
+              <div className="flex flex-col gap-1">
+                {graph.domains.slice(0, 12).map((d) => (
+                  <button
+                    key={d.id}
+                    type="button"
+                    onClick={() => onEnterDomain(d.id)}
+                    className="flex items-center justify-between gap-2 rounded-md border border-transparent px-2 py-1.5 text-left hover:border-[#252a36] hover:bg-[#171a22] cursor-pointer"
+                  >
+                    <span className="truncate text-[11.5px] text-[#d5dbe6]">{d.name}</span>
+                    <span className="shrink-0 font-mono text-[10px] text-[#737c8f]">
+                      {d.fileIds.length}
+                      {d.modifiedCount > 0 && (
+                        <span className="ml-1 text-[#e09145]">·{d.modifiedCount}改</span>
+                      )}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </>
+      )}
+
+      {/* Raw Directory Filter — demoted to collapsed accordion at bottom */}
+      {workspaceView === 'map' && !drillFile && graph.clusters.length > 0 && (
+        <div className="mt-auto border-t border-[#1f222b] pt-2">
+          <div className="flex items-center justify-between">
+            <button
+              type="button"
+              onClick={() => setDirFilterOpen((v) => !v)}
+              className="flex items-center gap-1 py-1 text-[11px] text-[#7d8597] hover:text-[#d5dbe6] cursor-pointer"
+            >
+              {dirFilterOpen ? (
+                <ChevronDown className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5" />
+              )}
+              <span>按目录筛选 ({graph.clusters.length})</span>
+            </button>
+            {selectedClusterId && (
+              <button
+                type="button"
+                onClick={() => onToggleCluster(null)}
+                className="text-[10.5px] text-[#60a5fa] hover:underline cursor-pointer"
+              >
+                重置
+              </button>
+            )}
+          </div>
+          {(dirFilterOpen || Boolean(selectedClusterId)) && (
+            <div className="mt-1.5 flex flex-wrap gap-1">
+              {graph.clusters.map((c) => {
+                const dotColor = getClusterColor(c.id, clusterIds);
+                const active = selectedClusterId === c.id;
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => onToggleCluster(active ? null : c.id)}
+                    className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10.5px] transition cursor-pointer ${
+                      active
+                        ? 'border-[#3b82f6] bg-[#182030] text-white'
+                        : 'border-[#22252e] bg-[#15171d] text-[#a5aebf] hover:border-[#343948] hover:text-white'
+                    }`}
+                  >
+                    <span
+                      className="h-1.5 w-1.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: dotColor }}
+                    />
+                    <span className="max-w-[115px] truncate">{c.name}</span>
+                    <span className="font-mono text-[9.5px] text-[#6c7485]">{c.fileIds.length}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
       )}
     </div>
   );

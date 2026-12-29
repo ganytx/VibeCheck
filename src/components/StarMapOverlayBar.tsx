@@ -17,6 +17,7 @@ interface StarMapOverlayBarProps {
   replayEntry: DiffHistoryEntry | null;
   selectedClusterId: string | null;
   loadingFileDetail: boolean;
+  hideBottomHint?: boolean;
   onCollapseAllDomains: () => void;
   onExpandAllDomains: () => void;
   onCollapseAllSymbolGroups: () => void;
@@ -41,6 +42,7 @@ export function StarMapOverlayBar({
   replayEntry,
   selectedClusterId,
   loadingFileDetail,
+  hideBottomHint,
   onCollapseAllDomains,
   onExpandAllDomains,
   onCollapseAllSymbolGroups,
@@ -71,8 +73,8 @@ export function StarMapOverlayBar({
   const hasBreadcrumb = Boolean(drillFile || activeFlow || replayEntry || selectedClusterId);
 
   const hintText = drillFile
-    ? '单击分组圈展开虚线大圈 · 点虚线圈顶栏收起 · 悬停看上下游与关系说明 · 双击函数直接编辑'
-    : '单击模块/子圈展开 · 悬停文件看上下游关系与边说明 · 模块间边常显说明 · Ctrl+K 问 Agent';
+    ? '单击分组展开 · 双击函数编辑 · 右键更多'
+    : '单击模块展开 · 悬停看关系 · 右键更多 · Ctrl+K 问 Agent';
 
   return (
     <>
@@ -183,10 +185,10 @@ export function StarMapOverlayBar({
                     <Sparkles className="h-3 w-3" />
                   )}
                   {loadingFileDetail
-                    ? 'Agent 正在解读内部...'
+                    ? 'AI 正在展开内部...'
                     : drillFile.detailSource === 'agent'
-                      ? '重读内部结构'
-                      : 'AI 深度解读内部'}
+                      ? 'AI 重展开内部'
+                      : 'AI 展开内部'}
                 </button>
               </>
             )}
@@ -222,10 +224,12 @@ export function StarMapOverlayBar({
         )}
       </div>
 
-      {/* Bottom-left interaction hint */}
-      <div className="pointer-events-none absolute bottom-3 left-4 z-10 text-[11px] text-[#5c6270]">
-        {hintText}
-      </div>
+      {/* Bottom-left interaction hint (auto-hides when floating SelectionActionDock is active) */}
+      {!hideBottomHint && (
+        <div className="pointer-events-none absolute bottom-3 left-4 z-10 text-[11px] text-[#5c6270]">
+          {hintText}
+        </div>
+      )}
 
       {/* Bottom-right zoom controls */}
       <div className="absolute bottom-3.5 right-4 z-20 flex items-center overflow-hidden rounded-md border border-[#23262f] bg-[#111216]/90">

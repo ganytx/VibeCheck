@@ -3,6 +3,7 @@ import path from 'node:path';
 import type {
   AgentAskRequest,
   AgentAskResponse,
+  FileLogicGraph,
   FileNode,
   InternalCallEdge,
   InternalEdgeKind,
@@ -172,7 +173,7 @@ ${JSON.stringify(codeBundle, null, 2)}`;
       { role: 'user', content: prompt },
     ],
     true,
-    { timeoutMs: getConfiguredTimeoutMs(llm, 120), maxTokens: 6144 }
+    { timeoutMs: getConfiguredTimeoutMs(llm, 120), maxTokens: 8192 }
   );
 
   const parsed = extractJson<{
@@ -317,6 +318,7 @@ ${PLAIN_SPEAK_STYLE}
    - external: 函数/方法调用了外部项目文件（externalFile 必须从「项目其他文件列表」中精确选取）
 4. 把上面提取的所有类、函数、方法和关键变量，按**功能职责归纳为 2~5 个内部功能圈 (symbolGroups)**（例如「状态与配置变量」「输入校验与风控」「核心业务计算」「数据读写与外部调用」），让人类打开文件先看 2~5 个功能圈就能一眼懂整个文件的结构！
 5. 对复杂、嵌套深、偷懒占位或高风险的函数给出 shishanScore (0-100) 和 reasons。
+6. 控制输出体积：最多提取 28 个最核心的类/函数/关键变量与 40 条核心连线，确保 JSON 简洁完整不被截断。
 
 严格返回 JSON：
 {
@@ -379,7 +381,7 @@ ${numberedCode}`;
       { role: 'user', content: prompt },
     ],
     true,
-    { timeoutMs: getConfiguredTimeoutMs(llm, 120), maxTokens: 6144 }
+    { timeoutMs: getConfiguredTimeoutMs(llm, 120), maxTokens: 8192 }
   );
 
   const parsed = extractJson<{
@@ -815,3 +817,120 @@ JSON 格式：
   };
 }
 
+
+/**
+ * Optional AI plain-Chinese translator for Control-Flow Graph (if/else/for/call) nodes.
+ * Caches translated labels strictly by file contentHash so reopening is instant.
+ */
+export async function translateFunctionLogicWithAgent(params: {
+  repoPath: string;
+  filePath: string;
+  functionId?: string;
+  fileLogic: FileLogicGraph;
+  store: RepoStore;
+}): Promise<FileLogicGraph> {
+  const llm = await requireConfiguredLLM();
+  const { filePath, functionId, fileLogic, store } = params;
+
+  const targetFns = functionId
+    ? fileLogic.functions.filter((f) => f.id === functionId)
+    : fileLogic.functions.slice(0, 6);
+
+  if (targetFns.length === 0) return fileLogic;
+
+  const payload = targetFns.map((fn) => ({
+    fnId: fn.id,
+    name: fn.qualifiedName,
+    nodes: fn.nodes
+      .filter((n) => n.kind !== 'entry' && n.kind !== 'merge')
+      .slice(0, 48)
+      .map((n) => ({
+        id: n.id,
+        kind: n.kind,
+        code: n.code || n.label,
+      })),
+  }));
+
+  const prompt = `请把下面函数控制流图中的条件判断 (branch)、循环 (loop)、步骤 (step)、调用 (call)、返回 (return) 翻译成**极简通俗的中文标签**，让人不用看代码就能一眼看懂每一步逻辑。
+
+严格要求：
+- 每个 node 的中文标签控制在 6~18 个字，说人话（例如「判断是否首次建图」「遍历所有待更新文件」「保存星图到本地」）；
+- 每个函数给出 1 句 16~40 字的中文总结 (fnSummaries)；
+- 所有 id 必须原样保留输入值。
+
+严格返回 JSON：
+{
+  "fnSummaries": { "函数 fnId": "一句话中文职责" },
+  "nodeLabels": { "节点 id": "6~18字通俗中文标签" }
+}
+
+=== 待翻译函数控制流 ===
+${JSON.stringify(payload, null, 2)}`;
+
+  const rawText = await callOpenAICompatible(
+    llm,
+    [
+      {
+        role: 'system',
+        content: '你是善于用极简白话讲透程序控制流的资深工程师。严格输出合法 JSON。',
+      },
+      { role: 'user', content: prompt },
+    ],
+    true,
+    { timeoutMs: getConfiguredTimeoutMs(llm, 60), maxTokens: 4096 }
+  );
+
+  const parsed = extractJson<{
+    fnSummaries?: Record<string, string>;
+    nodeLabels?: Record<string, string>;
+  }>(rawText);
+
+  if (!store.agentGraph) {
+    store.agentGraph = {
+      builtAt: new Date().toISOString(),
+      modelUsed: llm.model,
+      files: {},
+      edges: [],
+      fileDetails: {},
+    };
+  }
+  if (!store.agentGraph.fileLogicLabels) {
+    store.agentGraph.fileLogicLabels = {};
+  }
+
+  const prev =
+    store.agentGraph.fileLogicLabels[filePath]?.contentHash === fileLogic.contentHash
+      ? store.agentGraph.fileLogicLabels[filePath]
+      : { contentHash: fileLogic.contentHash, nodeLabels: {}, fnSummaries: {} };
+
+  const mergedLabels = { ...prev.nodeLabels, ...(parsed.nodeLabels || {}) };
+  const mergedSummaries = { ...(prev.fnSummaries || {}), ...(parsed.fnSummaries || {}) };
+
+  store.agentGraph.fileLogicLabels[filePath] = {
+    contentHash: fileLogic.contentHash,
+    nodeLabels: mergedLabels,
+    fnSummaries: mergedSummaries,
+  };
+  await saveRepoStore(store);
+
+  return {
+    ...fileLogic,
+    functions: fileLogic.functions.map((fn) => {
+      let touched = false;
+      const nextNodes = fn.nodes.map((n) => {
+        const aiLbl = mergedLabels[n.id]?.trim();
+        if (aiLbl) {
+          touched = true;
+          return { ...n, label: aiLbl.slice(0, 28) };
+        }
+        return n;
+      });
+      return {
+        ...fn,
+        summary: mergedSummaries[fn.id]?.trim() || fn.summary,
+        nodes: nextNodes,
+        source: touched ? 'agent' : fn.source,
+      };
+    }),
+  };
+}

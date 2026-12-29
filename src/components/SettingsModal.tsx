@@ -6,6 +6,7 @@ import { api } from '../api';
 export interface GraphDisplaySettings {
   showLabels: boolean;
   showHulls: boolean;
+  hideHubEdges: boolean;
   chargeStrength: number;
   linkDistance: number;
   hoverDelayMs: number;
@@ -14,6 +15,7 @@ export interface GraphDisplaySettings {
 export const DEFAULT_DISPLAY_SETTINGS: GraphDisplaySettings = {
   showLabels: true,
   showHulls: false,
+  hideHubEdges: false,
   chargeStrength: -460,
   linkDistance: 105,
   hoverDelayMs: 500,
@@ -22,6 +24,7 @@ export const DEFAULT_DISPLAY_SETTINGS: GraphDisplaySettings = {
 interface SettingsModalProps {
   open: boolean;
   config: LLMConfig;
+  dataDir?: string;
   displaySettings: GraphDisplaySettings;
   onChangeDisplaySettings: (next: GraphDisplaySettings) => void;
   onClose: () => void;
@@ -39,6 +42,7 @@ const PRESETS = [
 export function SettingsModal({
   open,
   config,
+  dataDir,
   displaySettings,
   onChangeDisplaySettings,
   onClose,
@@ -327,6 +331,18 @@ export function SettingsModal({
               />
             </label>
 
+            <label className="flex items-center justify-between rounded-md border border-[#22252e] bg-[#171920] px-3 py-2.5 cursor-pointer">
+              <span className="text-[#e6e8ec]">弱化高频共享连线（如共享类型，悬停仍显示）</span>
+              <input
+                type="checkbox"
+                checked={displaySettings.hideHubEdges}
+                onChange={(e) =>
+                  onChangeDisplaySettings({ ...displaySettings, hideHubEdges: e.target.checked })
+                }
+                className="h-4 w-4 accent-[#3b82f6]"
+              />
+            </label>
+
             <div className="rounded-md border border-[#22252e] bg-[#171920] p-3">
               <div className="flex justify-between text-[#cfd4dc]">
                 <span>悬停显示连线与详情延迟</span>
@@ -395,6 +411,24 @@ export function SettingsModal({
                 className="mt-2 w-full"
               />
             </div>
+
+            {dataDir && (
+              <div className="rounded-md border border-[#22252e] bg-[#171920] p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[#cfd4dc]">本地缓存与配置目录</span>
+                  <button
+                    type="button"
+                    onClick={() => void api.openDataDir().catch(() => {})}
+                    className="shrink-0 rounded border border-[#2c3345] bg-[#1e2330] px-2 py-0.5 text-[11px] text-[#93c5fd] hover:border-[#3b82f6] hover:text-white cursor-pointer"
+                  >
+                    打开目录
+                  </button>
+                </div>
+                <div className="mt-1 truncate font-mono text-[10.5px] text-[#7d8390]" title={dataDir}>
+                  {dataDir}
+                </div>
+              </div>
+            )}
 
             <div className="mt-2 flex items-center justify-between border-t border-[#22252e] pt-3">
               <button

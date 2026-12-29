@@ -16,7 +16,7 @@ import type {
 import { api } from './api';
 import { AuditPanel } from './components/AuditPanel';
 import { DiffHistoryPanel } from './components/DiffHistoryPanel';
-import { ExecutionFlowView } from './components/ExecutionFlowView';
+import { LogicGraphView } from './components/LogicGraphView';
 import { FloatingAgentChat } from './components/FloatingAgentChat';
 import { QuickEditorModal } from './components/QuickEditorModal';
 import {
@@ -25,6 +25,7 @@ import {
   type GraphDisplaySettings,
 } from './components/SettingsModal';
 import { ShishanPanel } from './components/ShishanPanel';
+import { SelectionActionDock, StageViewSwitcher } from './components/StageOverlayControls';
 import { StarInspectorSidebar } from './components/StarInspectorSidebar';
 import {
   StarMapCanvas,
@@ -71,14 +72,35 @@ export default function App() {
   const [replayEntry, setReplayEntry] = useState<DiffHistoryEntry | null>(null);
   const [audits, setAudits] = useState<AuditReport[]>([]);
 
-  // Top-level Workspace View: Relationship Star Map vs Dedicated Execution Flow View
-  const [workspaceView, setWorkspaceView] = useState<WorkspaceView>('map');
-  const [selectedFlowId, setSelectedFlowId] = useState<string | null>(null);
+  // Top-level Workspace View: Relationship Star Map vs Multi-Level Logic Graph View (persisted)
+  const [workspaceView, setWorkspaceView] = useState<WorkspaceView>(() => {
+    try {
+      const saved = localStorage.getItem('vibecheck_last_workspace_view');
+      return saved === 'flow' ? 'flow' : 'map';
+    } catch {
+      return 'map';
+    }
+  });
+  const [selectedFlowId, setSelectedFlowId] = useState<string>('__all__');
+  const [dataDir, setDataDir] = useState<string>('');
+  const didAutoLoadRef = useRef(false);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('vibecheck_last_workspace_view', workspaceView);
+    } catch {
+      // ignore storage quota
+    }
+  }, [workspaceView]);
+  const [logicTarget, setLogicTarget] = useState<{
+    filePath: string;
+    functionName?: string;
+    token: number;
+  } | null>(null);
 
   // Star Map Visual Controls
   const [colorMode, setColorMode] = useState<StarColorMode>('cluster');
   const [diffOnly, setDiffOnly] = useState(false);
-  const [hideHubEdges, setHideHubEdges] = useState(false);
   const [displaySettings, setDisplaySettings] = useState<GraphDisplaySettings>(loadDisplaySettings);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedClusterId, setSelectedClusterId] = useState<string | null>(null);
@@ -139,17 +161,6 @@ export default function App() {
     toastTimerRef.current = window.setTimeout(() => setToast(null), 3600);
   }, []);
 
-  useEffect(() => {
-    api
-      .getConfig()
-      .then((res) => {
-        setLlmConfig(res.llm);
-        setRecentRepos(res.recentRepos);
-        if (res.recentRepos.length > 0) setRepoInput(res.recentRepos[0]);
-      })
-      .catch(() => {});
-  }, []);
-
   const loadRepo = useCallback(
     async (
       targetPath: string,
@@ -186,7 +197,7 @@ export default function App() {
         setSelectedNodeId(null);
         setSelectedClusterId(null);
         setActiveFlow(null);
-        setSelectedFlowId(res.graph.logicFlows[0]?.id || null);
+        setSelectedFlowId('__all__');
         setQaHighlightIds([]);
         setRecentRepos((prev) => [
           res.graph.repoPath,
@@ -200,6 +211,39 @@ export default function App() {
     },
     [diffMode, baseRef, targetRef, showToast]
   );
+
+  // Pressing Esc quickly clears node selection when no modal dialog is open
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || settingsOpen || quickEditor) return;
+      if (document.activeElement?.tagName === 'INPUT' || document.activeElement?.tagName === 'TEXTAREA') {
+        return;
+      }
+      setSelectedNodeId(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [settingsOpen, quickEditor]);
+
+  // Restore last opened repository automatically on launch
+  useEffect(() => {
+    api
+      .getConfig()
+      .then((res) => {
+        setLlmConfig(res.llm);
+        setRecentRepos(res.recentRepos);
+        if (res.dataDir) setDataDir(res.dataDir);
+        if (res.recentRepos.length > 0) {
+          setRepoInput(res.recentRepos[0]);
+          if (!didAutoLoadRef.current) {
+            didAutoLoadRef.current = true;
+            void loadRepo(res.recentRepos[0]);
+          }
+        }
+      })
+      .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleSelectFolder = async () => {
     if (!window.vibecheckDesktop?.selectFolder) return;
@@ -329,6 +373,11 @@ export default function App() {
     [activeRepoPath, showToast]
   );
 
+  const handleOpenInLogicGraph = useCallback((filePath: string, functionName?: string) => {
+    setWorkspaceView('flow');
+    setLogicTarget({ filePath, functionName, token: Date.now() });
+  }, []);
+
   const handleFocusFile = useCallback(
     (fileId: string) => {
       setWorkspaceView('map');
@@ -414,9 +463,6 @@ export default function App() {
       setCommits(res.commits);
       setDiffHistory(res.diffHistory || []);
       setAudits(res.audits);
-      if (!selectedFlowId && res.graph.logicFlows.length > 0) {
-        setSelectedFlowId(res.graph.logicFlows[0].id);
-      }
       const msg =
         res.action === 'up_to_date'
           ? '当前 Git Diff 无新变动，星图已是最新（如需全量重跑请点右侧箭头选「全部重新解读」）'
@@ -544,18 +590,14 @@ export default function App() {
     (graph?.diff?.addedFiles.length || 0) +
     (graph?.diff?.modifiedFiles.length || 0) +
     (graph?.diff?.deletedFiles.length || 0);
+  const hasSelectionDock = Boolean(
+    selectedDomain || (selectedFile && selectedFile.diffStatus !== 'deleted')
+  );
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#07080a] text-[#e6e8ec]">
       <TopBar
         isDesktop={isDesktop}
-        workspaceView={workspaceView}
-        onChangeWorkspaceView={(v) => {
-          setWorkspaceView(v);
-          if (v === 'flow' && graph && !selectedFlowId && graph.logicFlows.length > 0) {
-            setSelectedFlowId(graph.logicFlows[0].id);
-          }
-        }}
         repoInput={repoInput}
         onChangeRepoInput={setRepoInput}
         activeRepoPath={activeRepoPath}
@@ -609,7 +651,7 @@ export default function App() {
                   代码架构星图与审查工作台
                 </h1>
                 <p className="mt-2.5 text-xs leading-relaxed text-[#8b909a]">
-                  打开任意本地 Git 仓库，用「关系星图」理清模块依赖，切换到「运行主线」直观浏览执行逻辑，并对照真实 Git Diff 核验 AI 改动。
+                  打开任意本地 Git 仓库，用「关系星图」理清模块依赖，切换到「逻辑图」逐层展开函数与 if/for 控制流，并对照真实 Git Diff 核验 AI 改动。
                 </p>
                 <div className="mt-6 flex items-center justify-center gap-2.5">
                   {isDesktop && (
@@ -627,6 +669,14 @@ export default function App() {
             </div>
           ) : (
             <>
+              <StageViewSwitcher
+                workspaceView={workspaceView}
+                logicFlowCount={graph.logicFlows.length}
+                onChangeWorkspaceView={(v) => {
+                  setWorkspaceView(v);
+                }}
+              />
+
               {workspaceView === 'map' ? (
                 <>
                   <StarMapCanvas
@@ -641,7 +691,7 @@ export default function App() {
                     showLabels={displaySettings.showLabels}
                     showHulls={displaySettings.showHulls}
                     diffOnly={diffOnly}
-                    hideHubEdges={hideHubEdges}
+                    hideHubEdges={displaySettings.hideHubEdges}
                     chargeStrength={displaySettings.chargeStrength}
                     linkDistance={displaySettings.linkDistance}
                     hoverDelayMs={displaySettings.hoverDelayMs}
@@ -673,6 +723,7 @@ export default function App() {
                     onOpenExternalEditor={(fp, line) => void handleOpenExternalEditor(fp, line)}
                     onShowInFolder={(fp) => void handleShowInFolder(fp)}
                     onAskAboutNode={(q) => setPendingQuestion({ id: Date.now(), text: q })}
+                    onOpenInLogicGraph={handleOpenInLogicGraph}
                   />
 
                   <StarMapOverlayBar
@@ -685,6 +736,7 @@ export default function App() {
                     replayEntry={replayEntry}
                     selectedClusterId={selectedClusterId}
                     loadingFileDetail={loadingFileDetail}
+                    hideBottomHint={hasSelectionDock}
                     onCollapseAllDomains={() => {
                       setExpandedDomainIds([]);
                       setSelectedNodeId(null);
@@ -729,29 +781,59 @@ export default function App() {
                   />
                 </>
               ) : (
-                <ExecutionFlowView
+                <LogicGraphView
+                  repoPath={activeRepoPath}
                   graph={graph}
                   selectedFlowId={selectedFlowId}
                   onSelectFlowId={setSelectedFlowId}
                   selectedFileId={selectedFile?.id || null}
+                  initialTarget={logicTarget}
                   hoverDelayMs={displaySettings.hoverDelayMs}
+                  hideBottomHint={hasSelectionDock}
                   onSelectFile={(fid) => {
+                    if (!fid) {
+                      setSelectedNodeId(null);
+                      return;
+                    }
                     setDrillFileId(null);
                     setSelectedNodeId(fid);
                     if (mainTab === 'review') setMainTab('graph');
                   }}
                   onLocateInStarMap={handleFocusFile}
-                  onDrillDownFile={handleDrillDownFile}
                   onQuickEditFile={(fp, line, label) =>
                     setQuickEditor({ filePath: fp, line, label })
                   }
                   onOpenExternalEditor={(fp, line) => void handleOpenExternalEditor(fp, line)}
-                  onShowInFolder={(fp) => void handleShowInFolder(fp)}
-                  onAskAboutStep={(q) => setPendingQuestion({ id: Date.now(), text: q })}
+                  onAskAboutLogic={(q) => setPendingQuestion({ id: Date.now(), text: q })}
                   enriching={enriching}
                   onAgentBuild={(mode) => void handleAgentBuild(mode)}
+                  onNotify={showToast}
                 />
               )}
+
+              <SelectionActionDock
+                drillFile={drillFile}
+                selectedDomain={selectedDomain}
+                selectedFile={selectedFile}
+                selectedSymbol={selectedSymbol}
+                loadingFileDetail={loadingFileDetail}
+                interpretingDomain={interpretingDomain}
+                onToggleDomain={handleToggleDomainExpand}
+                onInterpretDomain={(did) => void handleInterpretDomain(did)}
+                onExpandFileInternal={handleDrillDownFile}
+                onAiExpandFile={(fid) => {
+                  void handleAnalyzeFileDetail(fid, true).then((ok) => {
+                    if (ok) {
+                      setWorkspaceView('map');
+                      setDrillFileId(fid);
+                      setExpandedSymbolGroupIds([]);
+                    }
+                  });
+                }}
+                onOpenInLogicGraph={handleOpenInLogicGraph}
+                onQuickEdit={(fp, line, label) => setQuickEditor({ filePath: fp, line, label })}
+                onClearSelection={() => setSelectedNodeId(null)}
+              />
 
               <FloatingAgentChat
                 repoPath={activeRepoPath}
@@ -831,8 +913,6 @@ export default function App() {
                 onChangeColorMode={setColorMode}
                 diffOnly={diffOnly}
                 onChangeDiffOnly={setDiffOnly}
-                hideHubEdges={hideHubEdges}
-                onChangeHideHubEdges={setHideHubEdges}
                 clusterIds={clusterIds}
                 selectedClusterId={selectedClusterId}
                 onToggleCluster={setSelectedClusterId}
@@ -864,6 +944,7 @@ export default function App() {
                 onFocusFile={handleFocusFile}
                 onQuickEdit={(fp, line, label) => setQuickEditor({ filePath: fp, line, label })}
                 onOpenExternalEditor={(fp, line) => void handleOpenExternalEditor(fp, line)}
+                onOpenInLogicGraph={handleOpenInLogicGraph}
               />
             )}
 
@@ -990,6 +1071,7 @@ export default function App() {
       <SettingsModal
         open={settingsOpen}
         config={llmConfig}
+        dataDir={dataDir}
         displaySettings={displaySettings}
         onChangeDisplaySettings={handleChangeDisplaySettings}
         onClose={() => setSettingsOpen(false)}

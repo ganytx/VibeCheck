@@ -16,7 +16,9 @@ import type {
 } from '../../shared/types.js';
 import type { RawFileAnalysis } from '../analyzers/jsAnalyzer.js';
 
-const DATA_ROOT = path.resolve(process.cwd(), '.vibecheck-data');
+export const DATA_ROOT = process.env.VIBECHECK_DATA_DIR
+  ? path.resolve(process.env.VIBECHECK_DATA_DIR)
+  : path.resolve(process.cwd(), '.vibecheck-data');
 const CONFIG_FILE = path.join(DATA_ROOT, 'config.json');
 
 export interface CachedFileEntry {
@@ -74,6 +76,14 @@ export interface AgentGraphCache {
   files: Record<string, AgentFileMetaCache>;
   edges: AgentEdgeCache[];
   fileDetails: Record<string, AgentFileDetailCache>;
+  fileLogicLabels?: Record<
+    string,
+    {
+      contentHash: string;
+      nodeLabels: Record<string, string>;
+      fnSummaries?: Record<string, string>;
+    }
+  >;
 }
 
 export interface RepoStore {

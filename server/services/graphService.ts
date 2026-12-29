@@ -58,6 +58,8 @@ const IGNORE_DIRS = new Set([
   '.pytest_cache',
   '.ruff_cache',
   'dist',
+  'dist-server',
+  'release',
   'build',
   'target',
   'bin',
@@ -155,7 +157,12 @@ export async function runPythonAstBatch(
   const map = new Map<string, RawFileAnalysis>();
   if (files.length === 0 && Object.keys(inlineFiles).length === 0) return map;
 
-  const scriptPath = path.resolve(process.cwd(), 'server', 'analyzers', 'python_ast.py');
+  const scriptPath = path.resolve(
+    process.env.VIBECHECK_RESOURCES_DIR || process.cwd(),
+    'server',
+    'analyzers',
+    'python_ast.py'
+  );
   const payload = JSON.stringify({ root: repoPath, files, inlineFiles });
 
   const stdout = await new Promise<string>((resolve, reject) => {

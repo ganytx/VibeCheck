@@ -691,18 +691,45 @@ function drawStarNode(
 
   ctx.save();
   if (n.kind === 'file') {
+    const hasInternal = (n.rawFile?.symbols.length || 0) > 0;
     if (ringStroke) {
       drawFileIconPath(ctx, n.x!, n.y!, n.radius, 3.0 / scale);
       ctx.strokeStyle = ringStroke;
       ctx.lineWidth = ringWidth;
       ctx.stroke();
     }
-    const { left, top, w, fold } = drawFileIconPath(ctx, n.x!, n.y!, n.radius);
-    ctx.fillStyle = hexToRgba(fillHex, alpha);
-    ctx.fill();
-    ctx.lineWidth = 0.95 / scale;
-    ctx.strokeStyle = 'rgba(7, 8, 10, 0.86)';
-    ctx.stroke();
+    const { left, top, w, h, fold } = drawFileIconPath(ctx, n.x!, n.y!, n.radius);
+    if (hasInternal) {
+      // Expandable code file: solid colored document with internal structure lines & subtle `+` badge
+      ctx.fillStyle = hexToRgba(fillHex, alpha);
+      ctx.fill();
+      ctx.lineWidth = 0.95 / scale;
+      ctx.strokeStyle = 'rgba(7, 8, 10, 0.86)';
+      ctx.stroke();
+
+      if (screenRadius >= 5.5) {
+        const lineX1 = left + w * 0.22;
+        const lineX2 = left + w * 0.72;
+        ctx.strokeStyle = 'rgba(7, 8, 10, 0.45)';
+        ctx.lineWidth = Math.max(0.8, 1.05 / scale);
+        ctx.lineCap = 'round';
+        [0.42, 0.58, 0.74].forEach((ratio, idx) => {
+          const ly = top + h * ratio;
+          const endX = idx === 2 ? left + w * 0.54 : lineX2;
+          ctx.beginPath();
+          ctx.moveTo(lineX1, ly);
+          ctx.lineTo(endX, ly);
+          ctx.stroke();
+        });
+      }
+    } else {
+      // Non-decomposable / config / doc file: hollow matte dark document with colored outline
+      ctx.fillStyle = hexToRgba('#11141c', Math.max(0.55, alpha));
+      ctx.fill();
+      ctx.lineWidth = 1.45 / scale;
+      ctx.strokeStyle = hexToRgba(fillHex, alpha);
+      ctx.stroke();
+    }
 
     // Crisp folded top-right dog-ear corner
     ctx.beginPath();
@@ -710,11 +737,34 @@ function drawStarNode(
     ctx.lineTo(left + w - fold, top + fold);
     ctx.lineTo(left + w, top + fold);
     ctx.closePath();
-    ctx.fillStyle = 'rgba(7, 8, 10, 0.34)';
+    ctx.fillStyle = hasInternal ? 'rgba(7, 8, 10, 0.34)' : hexToRgba(fillHex, alpha * 0.3);
     ctx.fill();
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
+    ctx.strokeStyle = hasInternal ? 'rgba(255, 255, 255, 0.28)' : hexToRgba(fillHex, alpha * 0.6);
     ctx.lineWidth = 0.7 / scale;
     ctx.stroke();
+
+    // Small crisp `+` expandable indicator dot on bottom-right corner
+    if (hasInternal && screenRadius >= 7) {
+      const bx = left + w - 1.2 / scale;
+      const by = top + h - 1.2 / scale;
+      const br = Math.max(2.6, 3.6 / scale);
+      ctx.beginPath();
+      ctx.arc(bx, by, br, 0, Math.PI * 2);
+      ctx.fillStyle = '#0c1018';
+      ctx.fill();
+      ctx.lineWidth = 0.9 / scale;
+      ctx.strokeStyle = hexToRgba(fillHex, Math.max(0.75, alpha));
+      ctx.stroke();
+      const cross = br * 0.52;
+      ctx.beginPath();
+      ctx.moveTo(bx - cross, by);
+      ctx.lineTo(bx + cross, by);
+      ctx.moveTo(bx, by - cross);
+      ctx.lineTo(bx, by + cross);
+      ctx.strokeStyle = '#e6edf7';
+      ctx.lineWidth = 0.95 / scale;
+      ctx.stroke();
+    }
   } else if (n.kind === 'class') {
     if (ringStroke) {
       drawHexagon(ctx, n.x!, n.y!, n.radius + 3.2 / scale);

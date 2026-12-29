@@ -98,6 +98,7 @@ export interface ContextMenuTarget {
   line?: number;
   domainId?: string;
   symbolGroupId?: string;
+  hasInternalStructure?: boolean;
 }
 
 export const DOMAIN_CATEGORY_COLORS: Record<FunctionalDomain['category'], string> = {

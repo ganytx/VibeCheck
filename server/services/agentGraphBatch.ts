@@ -13,6 +13,7 @@ import type {
 } from '../../shared/types.js';
 import { callOpenAICompatible, getConfiguredTimeoutMs } from './auditAgent.js';
 import type { RawGitDiffResult } from './gitService.js';
+import { parseResilientJson } from './jsonRepair.js';
 import {
   saveRepoStore,
   type AgentEdgeCache,
@@ -26,17 +27,7 @@ export const PLAIN_SPEAK_STYLE = `语言风格要求：
 - 用中文自然表达，适当举出模块内具体的动作或数据结构，让人不用翻源码就能真正听懂。`;
 
 export function extractJson<T>(raw: string): T {
-  const trimmed = raw.trim();
-  try {
-    return JSON.parse(trimmed) as T;
-  } catch {
-    const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-    if (fenced) return JSON.parse(fenced[1].trim()) as T;
-    const s = trimmed.indexOf('{');
-    const e = trimmed.lastIndexOf('}');
-    if (s >= 0 && e > s) return JSON.parse(trimmed.slice(s, e + 1)) as T;
-    throw new Error('Agent 输出不是合法的 JSON 图谱数据');
-  }
+  return parseResilientJson<T>(raw);
 }
 
 export async function readTruncatedFile(
@@ -205,7 +196,7 @@ ${JSON.stringify(codeBundle, null, 2)}`;
       { role: 'user', content: prompt },
     ],
     true,
-    { timeoutMs: getConfiguredTimeoutMs(llm, 120), maxTokens: 5120 }
+    { timeoutMs: getConfiguredTimeoutMs(llm, 120), maxTokens: 6144 }
   );
 
   const built = extractJson<{

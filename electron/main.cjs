@@ -66,20 +66,34 @@ async function ensureBackendRunning() {
   }
 
   // Launch the local VibeCheck Express backend silently as a child process
-  const tsxCli = path.join(ROOT_DIR, 'node_modules', 'tsx', 'dist', 'cli.mjs');
   const sysProxy = detectWindowsSystemProxy();
   const childEnv = {
     ...process.env,
     PORT: String(API_PORT),
     ELECTRON_RUN_AS_NODE: '1',
     NODE_USE_ENV_PROXY: '1',
+    VIBECHECK_DIST_DIR: app.isPackaged
+      ? path.join(process.resourcesPath, 'dist')
+      : path.join(ROOT_DIR, 'dist'),
+    VIBECHECK_RESOURCES_DIR: app.isPackaged ? process.resourcesPath : ROOT_DIR,
+    VIBECHECK_DATA_DIR: app.isPackaged
+      ? path.join(app.getPath('userData'), 'data')
+      : path.join(ROOT_DIR, '.vibecheck-data'),
   };
   if (sysProxy) {
     childEnv.HTTPS_PROXY = sysProxy;
     childEnv.HTTP_PROXY = sysProxy;
   }
-  serverProc = spawn(process.execPath, [tsxCli, path.join(ROOT_DIR, 'server', 'index.ts')], {
-    cwd: ROOT_DIR,
+
+  const spawnArgs = app.isPackaged
+    ? [path.join(process.resourcesPath, 'dist-server', 'index.cjs')]
+    : [
+        path.join(ROOT_DIR, 'node_modules', 'tsx', 'dist', 'cli.mjs'),
+        path.join(ROOT_DIR, 'server', 'index.ts'),
+      ];
+
+  serverProc = spawn(process.execPath, spawnArgs, {
+    cwd: app.isPackaged ? app.getPath('userData') : ROOT_DIR,
     env: childEnv,
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe'],

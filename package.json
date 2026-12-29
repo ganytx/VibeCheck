@@ -12,7 +12,45 @@
     "dev:server": "tsx watch server/index.ts",
     "dev:client": "vite",
     "build": "vite build && tsc --noEmit",
+    "build:server": "node scripts/build-server.mjs",
+    "build:all": "npm run build && npm run build:server",
+    "dist:win": "npm run build:all && npx --yes electron-builder --win --publish never",
     "start": "tsx server/index.ts"
+  },
+  "build": {
+    "appId": "com.vibecheck.desktop",
+    "productName": "VibeCheck",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "electron/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "dist",
+        "to": "dist"
+      },
+      {
+        "from": "dist-server",
+        "to": "dist-server"
+      },
+      {
+        "from": "server/analyzers/python_ast.py",
+        "to": "server/analyzers/python_ast.py"
+      }
+    ],
+    "win": {
+      "target": [
+        { "target": "nsis", "arch": ["x64"] },
+        { "target": "portable", "arch": ["x64"] }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    }
   },
   "dependencies": {
     "@xyflow/react": "^12.6.0",

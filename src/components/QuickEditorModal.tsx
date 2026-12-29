@@ -368,14 +368,14 @@ export function QuickEditorModal({
                 disabled={interpretingFile}
                 onClick={() => onInterpretFile(filePath)}
                 className="inline-flex items-center gap-1 rounded-md border border-[#2a364d] bg-[#162033] px-2.5 py-1 text-[11.5px] text-[#93c5fd] hover:border-[#3b82f6] hover:text-white disabled:opacity-50 cursor-pointer"
-                title="可选：让 Agent 通读此文件并提取内部结构图"
+                title="可选：让 Agent 拆解此文件内部的类、函数、变量与数据流"
               >
                 {interpretingFile ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 ) : (
                   <Sparkles className="h-3.5 w-3.5" />
                 )}
-                {interpretingFile ? 'Agent 解读中...' : 'AI 解读结构'}
+                {interpretingFile ? 'AI 展开中...' : 'AI 展开内部'}
               </button>
             )}
             <button

@@ -77,6 +77,7 @@ interface StarMapCanvasProps {
   onOpenExternalEditor: (filePath: string, line: number) => void;
   onShowInFolder: (filePath: string) => void;
   onAskAboutNode: (question: string) => void;
+  onOpenInLogicGraph?: (filePath: string, symbolName?: string) => void;
 }
 
 /**
@@ -295,6 +296,7 @@ export const StarMapCanvas = forwardRef<StarMapHandle, StarMapCanvasProps>(funct
     onOpenExternalEditor,
     onShowInFolder,
     onAskAboutNode,
+    onOpenInLogicGraph,
   } = props;
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -1019,6 +1021,8 @@ export const StarMapCanvas = forwardRef<StarMapHandle, StarMapCanvasProps>(funct
         line: hit.rawSymbol?.startLine || 1,
         domainId: hit.kind === 'domain' ? hit.id : undefined,
         symbolGroupId: hit.kind === 'symgroup' ? hit.id : undefined,
+        hasInternalStructure:
+          hit.kind === 'file' ? Boolean(hit.rawFile && hit.rawFile.symbols.length > 0) : undefined,
       },
     });
   };
@@ -1071,7 +1075,7 @@ export const StarMapCanvas = forwardRef<StarMapHandle, StarMapCanvasProps>(funct
                 onClick={() => onInterpretFile(drillFile.id)}
                 className="rounded-md border border-[#2a2f3d] bg-[#181b22] px-3.5 py-1.5 font-medium text-[#e6e8ec] hover:border-[#3b82f6] disabled:opacity-50 cursor-pointer"
               >
-                {loadingFileDetail ? 'Agent 解读中...' : '让 Agent 解读结构'}
+                {loadingFileDetail ? 'AI 展开中...' : 'AI 展开内部结构'}
               </button>
             </div>
           </div>
@@ -1096,6 +1100,7 @@ export const StarMapCanvas = forwardRef<StarMapHandle, StarMapCanvasProps>(funct
           onOpenExternalEditor={onOpenExternalEditor}
           onShowInFolder={onShowInFolder}
           onAskAboutNode={onAskAboutNode}
+          onOpenInLogicGraph={onOpenInLogicGraph}
         />
       )}
 

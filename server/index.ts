@@ -19,7 +19,9 @@ import {
   askStarMapAgent,
   buildOrPatchAgentGraph,
   interpretDomainWithAgent,
+  translateFunctionLogicWithAgent,
 } from './services/agentGraphService.js';
+import { extractFileLogicGraph } from './analyzers/cfgAnalyzer.js';
 
 const execFileAsync = promisify(execFile);
 import {
@@ -31,6 +33,7 @@ import {
 import { getFileUnifiedDiff, getRecentCommits } from './services/gitService.js';
 import { analyzeRepository, readFileSnippet } from './services/graphService.js';
 import {
+  DATA_ROOT,
   loadGlobalConfig,
   loadRepoStore,
   saveGlobalConfig,
@@ -59,6 +62,7 @@ app.get('/api/config', async (_req, res) => {
         apiKey: cfg.llm.apiKey ? `${cfg.llm.apiKey.slice(0, 4)}****${cfg.llm.apiKey.slice(-4)}` : '',
       },
       recentRepos: cfg.recentRepos,
+      dataDir: DATA_ROOT,
     });
   } catch (err) {
     res.status(500).json({ error: (err as Error).message });
@@ -250,6 +254,62 @@ app.post('/api/repo/domain-interpret', async (req, res) => {
       ...result,
       graph: refreshed.graph,
     });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+// === File-Level Multi-Language Control-Flow Logic Graph ===
+app.post('/api/repo/file-logic', async (req, res) => {
+  try {
+    const { repoPath, filePath } = req.body as { repoPath: string; filePath: string };
+    if (!repoPath || !filePath) {
+      res.status(400).json({ error: '缺少 repoPath 或 filePath' });
+      return;
+    }
+    const fileLogic = await extractFileLogicGraph(repoPath, filePath);
+    const store = await loadRepoStore(repoPath);
+    const cached = store.agentGraph?.fileLogicLabels?.[filePath];
+    if (cached && cached.contentHash === fileLogic.contentHash) {
+      for (const fn of fileLogic.functions) {
+        if (cached.fnSummaries?.[fn.id]) fn.summary = cached.fnSummaries[fn.id];
+        let touched = false;
+        for (const n of fn.nodes) {
+          if (cached.nodeLabels[n.id]) {
+            n.label = cached.nodeLabels[n.id];
+            touched = true;
+          }
+        }
+        if (touched) fn.source = 'agent';
+      }
+    }
+    res.json({ fileLogic });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+app.post('/api/repo/file-logic-ai', async (req, res) => {
+  try {
+    const { repoPath, filePath, functionId } = req.body as {
+      repoPath: string;
+      filePath: string;
+      functionId?: string;
+    };
+    if (!repoPath || !filePath) {
+      res.status(400).json({ error: '缺少 repoPath 或 filePath' });
+      return;
+    }
+    const rawLogic = await extractFileLogicGraph(repoPath, filePath);
+    const store = await loadRepoStore(repoPath);
+    const fileLogic = await translateFunctionLogicWithAgent({
+      repoPath,
+      filePath,
+      functionId,
+      fileLogic: rawLogic,
+      store,
+    });
+    res.json({ fileLogic });
   } catch (err) {
     res.status(400).json({ error: (err as Error).message });
   }
@@ -718,8 +778,26 @@ app.post('/api/audit/shishan-fix', async (req, res) => {
   }
 });
 
+app.post('/api/system/open-data-dir', async (_req, res) => {
+  try {
+    await fsp.mkdir(DATA_ROOT, { recursive: true });
+    if (process.platform === 'win32') {
+      spawn('explorer.exe', [DATA_ROOT], { detached: true, stdio: 'ignore' }).unref();
+    } else if (process.platform === 'darwin') {
+      spawn('open', [DATA_ROOT], { detached: true, stdio: 'ignore' }).unref();
+    } else {
+      spawn('xdg-open', [DATA_ROOT], { detached: true, stdio: 'ignore' }).unref();
+    }
+    res.json({ ok: true, dataDir: DATA_ROOT });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
 // Serve built frontend statically (used by Electron desktop window & production mode)
-const distDir = path.resolve(process.cwd(), 'dist');
+const distDir = process.env.VIBECHECK_DIST_DIR
+  ? path.resolve(process.env.VIBECHECK_DIST_DIR)
+  : path.resolve(process.cwd(), 'dist');
 if (fs.existsSync(distDir)) {
   app.use(express.static(distDir));
   app.get('/{*splat}', (_req, res) => {

@@ -221,6 +221,20 @@ export function StarMapHoverCard({
         </div>
       )}
 
+      {node.kind === 'file' && node.rawFile && (
+        <div
+          className={`mt-2 rounded px-2 py-1 text-[10.5px] ${
+            node.rawFile.symbols.length > 0
+              ? 'border border-[#24344d] bg-[#131c2b] text-[#93c5fd]'
+              : 'border border-[#242833] bg-[#151820] text-[#8b909a]'
+          }`}
+        >
+          {node.rawFile.symbols.length > 0
+            ? `可展开内部 (${node.rawFile.symbols.length} 个结构) · 双击进入内部星图 · 右键编辑源码`
+            : '无内部结构 · 双击直接编辑源码 · 右键可点「AI 展开内部」'}
+        </div>
+      )}
+
       {(incomingLabels.length > 0 || outgoingLabels.length > 0) && (
         <div className="mt-2 space-y-1 border-t border-[#1f222b] pt-2 text-[10.5px]">
           {outgoingLabels.length > 0 && (

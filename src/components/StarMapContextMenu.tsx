@@ -17,6 +17,7 @@ interface StarMapContextMenuProps {
   onOpenExternalEditor: (filePath: string, line: number) => void;
   onShowInFolder: (filePath: string) => void;
   onAskAboutNode: (question: string) => void;
+  onOpenInLogicGraph?: (filePath: string, symbolName?: string) => void;
 }
 
 export function StarMapContextMenu({
@@ -36,6 +37,7 @@ export function StarMapContextMenu({
   onOpenExternalEditor,
   onShowInFolder,
   onAskAboutNode,
+  onOpenInLogicGraph,
 }: StarMapContextMenuProps) {
   const menuW = 232;
   const menuEstH = 225;
@@ -114,15 +116,24 @@ export function StarMapContextMenu({
             onClick={() => run(() => onDrillDownFile(target.filePath!))}
             className="flex w-full items-center px-3 py-1.5 text-left text-[#e6e8ec] hover:bg-[#222633] cursor-pointer"
           >
-            展开内部结构与变量
+            {target.hasInternalStructure !== false ? '展开文件内部' : '直接打开源码'}
           </button>
           <button
             type="button"
             onClick={() => run(() => onInterpretFile(target.filePath!))}
             className="flex w-full items-center px-3 py-1.5 text-left text-[#93c5fd] hover:bg-[#222633] cursor-pointer"
           >
-            AI 详细解读此文件
+            AI 展开内部结构
           </button>
+          {onOpenInLogicGraph && (
+            <button
+              type="button"
+              onClick={() => run(() => onOpenInLogicGraph(target.filePath!))}
+              className="flex w-full items-center px-3 py-1.5 text-left text-[#c4b5fd] hover:bg-[#222633] cursor-pointer"
+            >
+              在逻辑图中查看控制流
+            </button>
+          )}
           <div className="my-1 border-t border-[#20232c]" />
           <button
             type="button"
@@ -151,6 +162,15 @@ export function StarMapContextMenu({
       {(target.kind === 'class' || target.kind === 'function' || target.kind === 'variable') &&
         target.filePath && (
           <>
+            {onOpenInLogicGraph && (target.kind === 'function' || target.kind === 'class') && (
+              <button
+                type="button"
+                onClick={() => run(() => onOpenInLogicGraph(target.filePath!, target.label))}
+                className="flex w-full items-center px-3 py-1.5 text-left text-[#c4b5fd] hover:bg-[#222633] cursor-pointer"
+              >
+                在逻辑图中查看控制流 (if/for)
+              </button>
+            )}
             <button
               type="button"
               onClick={() =>
