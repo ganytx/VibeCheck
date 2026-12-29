@@ -209,7 +209,13 @@ export function SettingsModal({
                 <input
                   type="password"
                   value={apiKey}
-                  onChange={(e) => setApiKey(e.target.value)}
+                  onChange={(e) => {
+                    const nextKey = e.target.value;
+                    setApiKey(nextKey);
+                    if (nextKey.trim().length > 0 && !enabled) {
+                      setEnabled(true);
+                    }
+                  }}
                   placeholder="sk-..."
                   className="w-full rounded-md border border-[#262a35] bg-[#0b0c10] px-3 py-2 text-[#e6e8ec] focus:border-[#3b82f6] focus:outline-none"
                 />

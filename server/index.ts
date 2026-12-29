@@ -81,11 +81,17 @@ app.post('/api/config', async (req, res) => {
       return Number.isFinite(n) && n > 0 ? Math.max(min, Math.min(max, Math.round(n))) : fallback;
     };
 
+    const resolvedApiKey = incomingKey !== undefined && !isMasked ? incomingKey : cfg.llm.apiKey;
     cfg.llm = {
-      enabled: typeof body.enabled === 'boolean' ? body.enabled : cfg.llm.enabled,
+      enabled:
+        typeof body.enabled === 'boolean'
+          ? body.enabled
+          : incomingKey !== undefined && !isMasked && incomingKey.length > 0
+            ? true
+            : cfg.llm.enabled,
       baseUrl: typeof body.baseUrl === 'string' ? body.baseUrl.trim() : cfg.llm.baseUrl,
       model: typeof body.model === 'string' ? body.model.trim() : cfg.llm.model,
-      apiKey: incomingKey !== undefined && !isMasked ? incomingKey : cfg.llm.apiKey,
+      apiKey: resolvedApiKey,
       timeoutSeconds: clampInt(body.timeoutSeconds, cfg.llm.timeoutSeconds ?? 120, 20, 600),
       batchSize: clampInt(body.batchSize, cfg.llm.batchSize ?? 6, 2, 20),
       maxCharsPerFile: clampInt(body.maxCharsPerFile, cfg.llm.maxCharsPerFile ?? 1600, 600, 4000),
